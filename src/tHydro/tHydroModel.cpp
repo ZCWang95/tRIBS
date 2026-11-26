@@ -896,6 +896,10 @@ void tHydroModel::UnSaturatedZone(double dt)
 		qrunon = 0.0;
 		if (RunOnoption)
 			qrunon = GetCellRunon( cn, dt );
+		// Store this step's run-on depth (horizontal-plane mm, like Srf) so
+		// SetCellRunon() deducts the consumed donor runoff with the current
+		// value; previously RunOn was never set here and stayed stale/zero.
+		cn->setRunOn(qrunon/Cos*dt);
 
 		// Calculate accumulated rain [m^3]
 		TotRain += (Ractual*dt*cn->getVArea()/1000.);
@@ -1135,7 +1139,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//----------------
 			case WTDropsFromSurf:
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 				if (R1 < 0.0)
 					NwtNew = Newton(fabs(R1*dt), 0.0);
 
@@ -1193,7 +1197,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//----------------
 			case IntStormBelow:
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 
 
                 Mdelt = Ths*NwtOld - (MuOld + R1*dt); // Pixel moisture deficit
@@ -1236,7 +1240,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 				MuNew  = MuOld + R1*dt;
 				NwtNew = NwtOld;
 				MiNew  = MiOld;
@@ -1492,7 +1496,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//---------------
 			case Storm_Evol:
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 				Mdelt = Ths*NwtOld - (MuOld + R1*dt);
 				NwtNew = Newton(Mdelt, NwtOld);
 				RiNew = RuNew = 0.0;
@@ -1529,7 +1533,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 				NwtNew= NwtOld;
 				MuNew = MuOld + R1*dt;
@@ -1796,7 +1800,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 				NwtNew = NwtOld;
 				MuNew = MuOld + R1*dt;
@@ -1990,7 +1994,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 							// The newcoming moisture is not taken into account
 							// define the flux based on old state variables
 
-							R1 = (R + (QpIn-QpOut))*Cos;
+							R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 							// Infiltration excess runoff is generated
 							if (R1 >= qn) {
@@ -2182,6 +2186,12 @@ void tHydroModel::UnSaturatedZone(double dt)
 
 		cn->addSrf_Hr(srf*dt); // WR debug 02062024-- this scaled by dt so appears that it is only a total (mm), but its re-set every hour it the total runoff in an hour as written to .pixel file
 		cn->setsrf(srf*dt);
+
+		// Run-on bookkeeping for this receiver, done here (nodes are visited
+		// upstream to downstream) so that donors are final when read and each
+		// donor is deducted exactly once, by its single downstream receiver.
+		if (RunOnoption)
+			SetCellRunon( cn, cn->getSrf()/dt, cn->getRunOn()/dt, dt, 1 );
 		cn->addCumSrf(srf*dt);
 		cn->setsbsrf(sbsrf*dt);
 		cn->sethsrf(hsrf*dt);
@@ -2396,14 +2406,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 		}
 	}
 
-	// In order to properly take care of the actual generated runoff in the element
-	if (RunOnoption) {
-		cn = nodIter.FirstP();
-		while ( nodIter.IsActive() ) {
-			SetCellRunon( cn, cn->getSrf()/dt, cn->getRunOn()/dt, dt, 1 );
-			cn = nodIter.NextP();
-		}
-	}
+	// Run-on adjustment is now applied per node inside the loop above.
 }
 
 //=========================================================================
@@ -3993,11 +3996,7 @@ double tHydroModel::GetCellRunon( tCNode *cn, double DTUS )
 
 				// Account for area and slope differences [mm hour^-1]
 				// 'Cos' of 'cnn' has been accounted for in setSrf()
-				runon += ((cnn->getSrf())/DTUS)*
-				(cnn->getVArea()) / ((cn->getVArea())/Cos);
-
-				// Account for area and slope differences [mm hour^-1]
-				// 'Cos' of 'cnn' has been accounted for in setSrf()
+				// (this term was previously added twice)
 				runon += ((cnn->getSrf())/DTUS)*(cnn->getVArea()) / ((cn->getVArea())/Cos);
 			}
 		}
