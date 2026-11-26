@@ -16,6 +16,8 @@
 #include "src/tInOut/tInputFile.h"
 #include "src/Headers/globalIO.h"
 #include <cstring>
+#include <string>
+#include <cstdlib>
 
 //=========================================================================
 //
@@ -63,202 +65,152 @@ void tInputFile::CloseOldAndOpenNew( const char * filename) {
 
 
 /***************************************************************************
-**  
-**  tInputFile::ReadItem( const int &datType, const char *itemCode )
 **
-**  Reads one parameter from the file. The format is assumed to be a line
-**  of text that begins with the keyword, followed by a line containing
-**  the parameter to be read. The function is overloaded according to the
-**  type of data desired. Arbitrary order of the items in the infile allowed.
-**  Routine searches through list until it finds itemCode. 
+**  tInputFile item lookup
+**
+**  An item is a line whose keyword (the text before ':' or, without a
+**  colon, the first whitespace-delimited token) equals itemCode exactly,
+**  followed by a line holding the value. Lines of any length are read with
+**  std::getline, so an over-long line can no longer put the stream in a
+**  failed state that the old fixed-buffer loop never left (endless loop).
+**  Lines starting with kCommentMark are skipped. Comparison is exact, so a
+**  keyword can no longer match a longer keyword it is a prefix of
+**  (e.g. CHANNELWIDTH vs CHANNELWIDTHCOEFF).
 **
 ***************************************************************************/
+static std::string tif_trim(const std::string &x)
+{
+	size_t a = x.find_first_not_of(" \t\r\n");
+	if (a == std::string::npos) return "";
+	size_t b = x.find_last_not_of(" \t\r\n");
+	return x.substr(a, b - a + 1);
+}
+
+bool tInputFile::findItem( const char *itemCode, std::string &value )
+{
+	if ( !infile.is_open() ) {
+		cout << "\nFATAL ERROR: Input file '" << InFileName
+		     << "' is not open while reading '" << itemCode << "'." << endl;
+		exit(1);
+	}
+	infile.clear();
+	infile.seekg( 0, ios::beg );
+	std::string line;
+	bool found = false;
+	while ( std::getline(infile, line) ) {
+		std::string t = tif_trim(line);
+		if (t.empty() || t[0] == kCommentMark) continue;
+		size_t c = t.find(':');
+		std::string key = (c == std::string::npos)
+			? t.substr(0, t.find_first_of(" \t"))
+			: tif_trim(t.substr(0, c));
+		if (key == itemCode) {
+			found = true;
+			if (std::getline(infile, line)) value = tif_trim(line);
+			else value.clear();
+			break;
+		}
+	}
+	infile.clear();
+	infile.seekg( 0, ios::beg );
+	if (!found) {
+		cout << "\nWarning: parameter '" << itemCode
+		     << "' not found in input file '" << InFileName << "'." << endl;
+	}
+	return found;
+}
+
+// A value is "missing" when absent, empty or the placeholder None.
+static bool tif_missing(bool found, const std::string &v)
+{
+	return !found || v.empty() || v == "None" || v == "none" || v == "NONE";
+}
+
+static void tif_bad_number(const char *itemCode, const std::string &v, const char *type)
+{
+	cout << "\nFATAL ERROR: parameter '" << itemCode << "' has value '" << v
+	     << "', which is not a valid " << type << "." << endl;
+	cout << "Exiting Program...\n\n";
+	exit(1);
+}
+
 int tInputFile::ReadItem( const int &datType, const char *itemCode )
 {
-	int item;
-	char headerLine[kMaxNameLength];	
-
-	// Replacement for assert to provide user feedback
-    if ( !infile.good() ) {
-        cout << "\nFATAL ERROR: Input file stream is invalid." << endl;
-        cout << "This usually means the input '" << itemCode << "' (or the file containing it) could not be found." << endl;
-        exit(1);
-    }
-	
-	infile.getline( headerLine, kMaxNameLength );
-	while( !( infile.eof() ) &&
-		   ( headerLine[0]==kCommentMark ||
-			 strncmp( itemCode, headerLine, strlen( itemCode ) )!=0 ) )
-		infile.getline( headerLine, kMaxNameLength );
-	
-	if( !( infile.eof() ) ){
-		infile >> item;
-		infile.ignore( 1, '\n' );
-	}
-	else{
-		cout<<"\nError: Expected to read the parameter '"<<itemCode
-		<<"', but reached EOF first"<<endl;
-		cout<<"\nMissing parameter in the input file..."<<endl;
-		infile.clear(); 
-		infile.seekg( 0, ios::beg );
-		return -9999;
-	}
-	
-	infile.seekg( 0, ios::beg );
-	return item;
+	std::string v;
+	bool found = findItem(itemCode, v);
+	if (tif_missing(found, v)) return -9999;
+	char *endp = nullptr;
+	long x = strtol(v.c_str(), &endp, 10);
+	if (endp == v.c_str() || tif_trim(endp).size() > 0)
+		tif_bad_number(itemCode, v, "integer");
+	return (int)x;
 }
 
-/***************************************************************************
-**  
-**  tInputFile::ReadItem( const long &datType, const char *itemCode )
-** 
-***************************************************************************/
 long tInputFile::ReadItem( const long &datType, const char *itemCode )
 {
-	long item;
-	char headerLine[kMaxNameLength];
-	
-	// Replacement for assert to provide user feedback
-    if ( !infile.good() ) {
-        cout << "\nFATAL ERROR: Input file stream is invalid." << endl;
-        cout << "This usually means the input '" << itemCode << "' (or the file containing it) could not be found." << endl;
-        exit(1);
-    }
-	
-	infile.getline( headerLine, kMaxNameLength );
-	while( !( infile.eof() ) &&
-		   ( headerLine[0]==kCommentMark ||
-			 strncmp( itemCode, headerLine, strlen( itemCode ) )!=0 ) )
-		infile.getline( headerLine, kMaxNameLength );
-	
-	if( !( infile.eof() ) ){
-		infile >> item;
-		infile.ignore( 1, '\n' );
-	}
-	else{
-		cout<<"\nError: Expected to read the parameter '"<<itemCode
-		<<"', but reached EOF first"<<endl;
-		cout<<"\nMissing parameter in input file..."<<endl;
-		infile.clear(); 
-		infile.seekg( 0, ios::beg );
-		item = -9999;
-	}
-	
-	infile.seekg( 0, ios::beg );
-	return item;
+	std::string v;
+	bool found = findItem(itemCode, v);
+	if (tif_missing(found, v)) return -9999;
+	char *endp = nullptr;
+	long x = strtol(v.c_str(), &endp, 10);
+	if (endp == v.c_str() || tif_trim(endp).size() > 0)
+		tif_bad_number(itemCode, v, "integer");
+	return x;
 }
 
-/***************************************************************************
-**  
-**  tInputFile::ReadItem( const double &datType, const char *itemCode )
-** 
-***************************************************************************/
 double tInputFile::ReadItem( const double &datType, const char *itemCode )
 {
-	double item;
-	char headerLine[kMaxNameLength];
-	
-	// Replacement for assert to provide user feedback
-    if ( !infile.good() ) {
-        cout << "\nFATAL ERROR: Input file stream is invalid." << endl;
-        cout << "This usually means the input '" << itemCode << "' (or the file containing it) could not be found." << endl;
-        exit(1);
-    }
-	
-	infile.getline( headerLine, kMaxNameLength );
-	while( !( infile.eof() ) &&
-		   ( headerLine[0]==kCommentMark ||
-			 strncmp( itemCode, headerLine, strlen( itemCode ) )!=0 ) )
-		infile.getline( headerLine, kMaxNameLength );
-	
-	if( !( infile.eof() ) ){
-		infile >> item;
-		infile.ignore( 1, '\n' );
-	}
-	else{
-		cout<<"\nError: Expected to read the parameter '" << itemCode
-		<<"', but reached EOF first" << endl;
-		cout<<"\nMissing parameter in input file..."<<endl;
-		infile.clear(); 
-		infile.seekg( 0, ios::beg );
-		item = -999999.;
-	}
-	infile.seekg( 0, ios::beg );
-	return item;
+	std::string v;
+	bool found = findItem(itemCode, v);
+	if (tif_missing(found, v)) return -999999.;
+	char *endp = nullptr;
+	double x = strtod(v.c_str(), &endp);
+	if (endp == v.c_str() || tif_trim(endp).size() > 0)
+		tif_bad_number(itemCode, v, "number");
+	return x;
 }
 
-/***************************************************************************
-**  
-**  tInputFile::ReadItem( char *theString, const char *itemCode )
-** 
-***************************************************************************/
 void tInputFile::ReadItem( char * theString, const char *itemCode )
 {
-	char headerLine[kMaxNameLength];
-	
-	// Replacement for assert to provide user feedback
-    if ( !infile.good() ) {
-        cout << "\nFATAL ERROR: Input file stream is invalid." << endl;
-        cout << "This usually means the input '" << itemCode << "' (or the file containing it) could not be found." << endl;
-        exit(1);
-    }
-	
-	infile.getline( headerLine, kMaxNameLength );
-	while( !( infile.eof() ) &&
-		   ( headerLine[0]==kCommentMark ||
-			 strncmp( itemCode, headerLine, strlen( itemCode ) )!=0 ) )
-		infile.getline( headerLine, kMaxNameLength ); 
-	
-	if( !( infile.eof() ) ){
-		infile.getline( theString, kMaxNameLength );
-		int len = strlen(theString);
-		if (len > 0 && theString[len-1] == '\r') theString[len-1] = '\0';
-	}
-	else {
-		cout<<"\nError: Expected to read the parameter '" << itemCode
-		<< "', but reached EOF first" << endl;
-		cout<<"\nMissing parameter in input file..."<<endl;
-		char errr[] = "-999";
-		strcpy(theString, errr);
-		infile.clear();
-		infile.seekg( 0, ios::beg );
+	std::string v;
+	bool found = findItem(itemCode, v);
+	if (!found) {
+		strcpy(theString, "-999");
 		return;
 	}
-	
-	infile.seekg( 0, ios::beg );
+	if (v.size() >= kMaxNameLength) {
+		cout << "\nFATAL ERROR: value of parameter '" << itemCode << "' is "
+		     << v.size() << " characters; the maximum is " << kMaxNameLength - 1
+		     << "." << endl;
+		cout << "Exiting Program...\n\n";
+		exit(1);
+	}
+	strcpy(theString, v.c_str());
 }
 
-/***************************************************************************
-**  
-**  tInputFile::IsItemIn( const char *itemCode )
-** 
-***************************************************************************/
 int tInputFile::IsItemIn( const char *itemCode )
 {
-	int item;
-	char headerLine[kMaxNameLength];
-	
-	if ( !infile.good() ) {
-    cout << "\nFATAL ERROR in tInputFile::IsItemIn" << endl;
-    cout << "The input file stream is invalid while searching for '" << itemCode << "'." << endl;
-    exit(1);
+	if ( !infile.is_open() ) {
+		cout << "\nFATAL ERROR in tInputFile::IsItemIn: input file not open while searching for '"
+		     << itemCode << "'." << endl;
+		exit(1);
 	}
-	
-	infile.getline( headerLine, kMaxNameLength );
-	while( !( infile.eof() ) &&
-		   ( headerLine[0]==kCommentMark ||
-			 strncmp( itemCode, headerLine, strlen( itemCode ) )!=0 ) )
-		infile.getline( headerLine, kMaxNameLength );
-	
-	if ( !( infile.eof() ) ) {
-		infile.seekg( 0, ios::beg );
-		return 1;
+	infile.clear();
+	infile.seekg( 0, ios::beg );
+	std::string line;
+	int found = 0;
+	while ( std::getline(infile, line) ) {
+		std::string t = tif_trim(line);
+		if (t.empty() || t[0] == kCommentMark) continue;
+		size_t c = t.find(':');
+		std::string key = (c == std::string::npos)
+			? t.substr(0, t.find_first_of(" \t"))
+			: tif_trim(t.substr(0, c));
+		if (key == itemCode) { found = 1; break; }
 	}
-	else {
-		infile.clear(); 
-		infile.seekg( 0, ios::beg );
-		return 0;
-	}
+	infile.clear();
+	infile.seekg( 0, ios::beg );
+	return found;
 }
 
 //=========================================================================
