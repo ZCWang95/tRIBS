@@ -3282,6 +3282,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 		double gwVol = dtGW*(cn->getGwaterChng()*1.0E-6) + cn->getGwCarry();
 		cn->setGwCarry(0.0);
 		NwtNew = NwtOld + gwVol*Cos/(Area*Ths);
+		bool gwExfiltrated = (NwtNew < 0.0);  // inflow already shed as satsrf below
 		if (NwtNew < 0.0) {
 			satsrf = fabs(NwtNew*Ths)/dtGW;
 			NwtNew=0.0;
@@ -3326,7 +3327,8 @@ void tHydroModel::SaturatedZone(double dtGW)
 			case GW_Initial:
 				// Change below the 1e-3 mm deadband: keep the state, but defer the
 				// volume to the next GW step instead of discarding it.
-				cn->setGwCarry(gwVol);
+				if (!gwExfiltrated)
+					cn->setGwCarry(gwVol);
 				NwtNew=NwtOld;
 				MuNew=MuOld;
 				MiNew=MiOld;
