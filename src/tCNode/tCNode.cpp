@@ -127,6 +127,7 @@ tCNode::tCNode() :tNode()
 	snLHF = snSHF = snGHF = snPHF = snRLin = snRLout = snRSin = 0.0;
 	Unode = Uerror = 0.0;
 	cumUError = 0.0;
+	gwCarry = 0.0;
 	cumHrsSun = cumHrsSnow = 0.0;
 	cumLHF = cumSHF = cumPHF = cumRLin = cumRLout = cumRSin = cumGHF = cumMelt = 0.0;  
 	persTime = persTimeTemp = peakSWE = peakSWEtemp = initPackTime = peakPackTime = snDepth = 0.0;
@@ -268,6 +269,7 @@ tCNode::tCNode(tInputFile &infile) :tNode() {
 	snLHF = snSHF = snGHF = snPHF = snRLin = snRLout = snRSin = 0.0;
 	Unode = Uerror = 0.0;
 	cumUError = 0.0;
+	gwCarry = 0.0;
 	cumLHF = cumSHF = cumPHF = cumRLin = cumRLout = cumRSin = cumGHF = 0.0;
 	cumMelt = 0.0;
 	cumHrsSun = cumHrsSnow = 0.0;

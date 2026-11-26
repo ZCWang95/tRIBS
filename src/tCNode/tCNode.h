@@ -175,6 +175,8 @@ public:
   double getCumRSin();//integrated output
   double getCumGHF();//integrated output
   double getCumUerror();//integrated output
+  double getGwCarry() const { return gwCarry; }
+  void setGwCarry(double v) { gwCarry = v; }
   double getPersTimeMax();//integrated output
   double getPersTime();//integratedoutput
   double getPeakSWE();//integratedoutput
@@ -741,6 +743,7 @@ protected:
   double Unode;//state var
   double Uerror;//output
   double cumUError;//output
+  double gwCarry; // lateral GW volume deferred by the GW deadband [mm*m^2]
   double liqRoute;//output
   double snTemperC;//state var
   double crAge;//state var
