@@ -174,7 +174,9 @@ protected:
 
   //fluxes, changes in energy/mass
   double H,L,G,Prec,Rn; //sensible, latent, ground, precipitation, net radiative heat fluxes (kJ/(m^2)(s))
-  double dUint, RLin, RLout, RSin, Uerr; //change in energy, radiative fluxes, EB error (kJ/m^2s)
+  double dUint; // timestep energy change [kJ/m^2]
+  double RLin, RLout, RSin; // radiative energy fluxes [kJ/(m^2 s)]
+  double Uerr; // timestep energy residual [kJ/m^2]
   double snPrec, liqPrec; //cm
   double snPrecm, liqPrecm; //m
   double snPrecmm, liqPrecmm; //mm  

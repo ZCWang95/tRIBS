@@ -122,6 +122,7 @@ void tSnowPack::SetSnowVariables(tInputFile &infile) {
 
     //fluxes
     H = L = G = Prec = Rn = 0.0;
+    Uerr = 0.0;
     snPrec = liqPrec = 0.0;
     snPrecm = liqPrecm = 0.0;
     snPrecmm = liqPrecmm = 0.0;
@@ -484,6 +485,7 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
 
         //get the necessary information from tCNode for snow model
         getFrNodeSnP(cNode);
+        Uerr = 0.0; // No snow-energy solve means no residual for this node/update.
 
         // ensure routed liquid is reset
         cNode->setLiqRouted(0.0);
@@ -1255,7 +1257,7 @@ void tSnowPack::setToNodeSnP(tCNode *node) {
     node->addRLin(RLin * timeSteps);
     node->addRLout(RLout * timeSteps);
     node->addRSin(RSin * timeSteps);
-    node->addCumUerror(Uerr * timeSteps);
+    node->addCumUerror(Uerr); // Uerr is already a timestep energy [kJ/m^2].
     // snOnOff is a 0/1 flag per ET step, so accumulating it raw counted steps
     // rather than hours. Originally: addCumHrsSnow(snOnOff). CJC2026
     node->addCumHrsSnow(snOnOff * timer->getEtIStep());
