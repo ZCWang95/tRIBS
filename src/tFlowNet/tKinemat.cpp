@@ -803,8 +803,7 @@ void tKinemat::RunHydrologicRouting() {
                 if (timer->getStepForSpecifiedDT(timer->getCurrentTime(), dtReff) == nSStep) {
 
                     // If current time is the end of Reff interval
-                    if ((int) ceil(timer->getCurrentTime() / dtReff) ==
-                        (int) floor(timer->getCurrentTime() / dtReff))
+                    if (tRunTimer::isMultiple(timer->getCurrentTime(), dtReff))
                         vRunoff /= (timer->getTimeStep() * 3600.);
                         // If current time is not the end of Reff interval
                     else
@@ -827,8 +826,7 @@ void tKinemat::RunHydrologicRouting() {
                 nSStep = timer->getStepForSpecifiedDT(timer->getCurrentTime(), dtReff);
 
                 // If current time is the end of Reff interval
-                if ((int) ceil(timer->getCurrentTime() / dtReff) ==
-                    (int) floor(timer->getCurrentTime() / dtReff))
+                if (tRunTimer::isMultiple(timer->getCurrentTime(), dtReff))
                     vRunoff /= (timer->getTimeStep() * 3600.);
                     // If current time is not the end of Reff interval
                 else
@@ -1365,8 +1363,7 @@ double tKinemat::RetrieveQeff(tCNode *cmove) {
             value = QIter.DatRef();
 
             // If current time is the end of Reff interval
-            if ((int) ceil(timer->getCurrentTime() / dtReff) ==
-                (int) floor(timer->getCurrentTime() / dtReff)) {
+            if (tRunTimer::isMultiple(timer->getCurrentTime(), dtReff)) {
 
                 if (TimeInd->getSize() == 1) {
                     TimeInd->Flush();

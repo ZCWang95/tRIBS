@@ -720,8 +720,8 @@ void tHydroModel::SetupNodeUSZ(tCNode *cn)
 	IntStormVar    = cn->getIntStormVar(); // interstorm variable
 
 	// Re-set runoff which is accumulated over 'EtIStep' time interval
-	if ( !(fmod((timer->getCurrentTime() - timer->getTimeStep()),
-				timer->getEtIStep())) )
+	if ( tRunTimer::isMultiple(timer->getCurrentTime() - timer->getTimeStep(),
+				timer->getEtIStep()) )
 		cn->setSrf_Hr(0.0);
 }
 

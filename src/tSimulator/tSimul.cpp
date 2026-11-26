@@ -315,7 +315,7 @@ void Simulator::PrintRunTimeVars(tHydroModel *Moisture, int opt)
           Cout<<"\n\tx=x=x Current time: "<<timer->getCurrentTime()
             <<" hour x=x=x"<<endl;
         }
-        else if (!fmod(timer->getCurrentTime(), timer->getGWTimeStep())) {
+        else if (tRunTimer::isMultiple(timer->getCurrentTime(), timer->getGWTimeStep())) {
           Cout<<"\tx=x=x Current time: "<<timer->getCurrentTime()
                 <<" hour x=x=x"<<endl;
         }
@@ -365,10 +365,10 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		// Possible combinations of Evapotrans and Intercept on/off
 		// 1) Both ON
 		if (EvapoTrans->getEToption() !=0 && Intercept->getIoption() != 0) {
-			if ( timer->getCurrentTime() == met_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), met_hour) ) {
 				EvapoTrans->callEvapoPotential();
 			}
-			if ( timer->getCurrentTime() == eti_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) ) {
 				EvapoTrans->callEvapoTrans( Intercept, 1);
 			}
 		}
@@ -382,10 +382,10 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		}
 		// 3) ET ON
 		if (EvapoTrans->getEToption() !=0 && Intercept->getIoption() == 0) {
-			if ( timer->getCurrentTime() == met_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), met_hour) ) {
 				EvapoTrans->callEvapoPotential();
 			}
-			if ( timer->getCurrentTime() == eti_hour )
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) )
 				EvapoTrans->callEvapoTrans( Intercept, 0);
 		}
 
@@ -399,7 +399,7 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		// Possible combinations of Evapotrans and Intercept on/off
 		// 1) BOTH ON
 		if (SnowPack->getEToption() !=0 && Intercept->getIoption() != 0) {
-			if ( timer->getCurrentTime() == eti_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) ) {
 
 				SnowPack->callSnowPack(Intercept,1);
             }
@@ -415,7 +415,7 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		}
 		// 3) ET ON
 		if (SnowPack->getEToption() !=0 && Intercept->getIoption() == 0) {
-			if ( timer->getCurrentTime() == eti_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) ) {
 				SnowPack->callSnowPack(Intercept,0);
 			}
 
@@ -438,7 +438,7 @@ void Simulator::SubSurfaceHydroProcesses(tHydroModel *Moisture)
 	// Call Unsaturated Zone in tHydroModel
 	Moisture->UnSaturatedZone( timer->getTimeStep() );
     
-	GW_label = fmod(timer->getCurrentTime(), timer->getGWTimeStep());
+	GW_label = tRunTimer::isMultiple(timer->getCurrentTime(), timer->getGWTimeStep()) ? 0.0 : 1.0;
 	
 	// Call Saturated Zone in tHydroModel 
 	if (simCtrl->GW_model_label) {
@@ -460,7 +460,7 @@ void Simulator::SubSurfaceHydroProcesses(tHydroModel *Moisture)
 void Simulator::OutputSimulatedVars(tKinemat *Flow)
 {
 	// If it's necessary -> Output PixelInfo
-	if ( ! (fmod(timer->getCurrentTime(), timer->getEtIStep())) ) {
+	if ( tRunTimer::isMultiple(timer->getCurrentTime(), timer->getEtIStep()) ) {
 		if ( outp->nodeList )
 			outp->WritePixelInfo( timer->getCurrentTime() );
 	}
@@ -490,7 +490,7 @@ void Simulator::UpdateWaterBalance(tWaterBalance *Balance)
 	Balance->UnSaturatedBalance();
 	if (!GW_label)
 		Balance->SaturatedBalance();
-	if (timer->getCurrentTime() == met_hour)
+	if (tRunTimer::timeEq(timer->getCurrentTime(), met_hour))
 		Balance->CanopyBalance();
 	Balance->BasinStorage( timer->getCurrentTime() );
 	return;

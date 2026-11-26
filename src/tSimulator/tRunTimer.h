@@ -49,6 +49,16 @@
 class tRunTimer
 {
 public:
+  // Tolerance-based time comparisons (hours). Model time accumulates in
+  // floating point, so exact equality or fmod()==0 tests silently skip
+  // events for step sizes that are not powers-of-two fractions of an hour.
+  static constexpr double kTimeTol = 1.0e-6;
+  static bool timeEq(double a, double b) { return std::fabs(a - b) < kTimeTol; }
+  static bool isMultiple(double t, double step) {
+    if (step <= 0.0) return false;
+    double q = t / step;
+    return std::fabs(q - std::floor(q + 0.5)) * step < kTimeTol;
+  }
   tRunTimer( double duration, int optprint=1 );
   tRunTimer( tInputFile &infile );
   tRunTimer();

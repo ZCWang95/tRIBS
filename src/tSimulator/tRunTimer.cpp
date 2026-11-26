@@ -179,6 +179,25 @@ void tRunTimer::InitializeTimer( tInputFile &infile )
 	else
 		etistep = dtRain;
 
+	// Every event interval must be a whole number of model time steps;
+	// otherwise forcing, ET and groundwater updates are skipped or shifted.
+	{
+		struct { const char* name; double v; } chk[] = {
+			{"METSTEP", metstep}, {"GWSTEP", gwatstep},
+			{"RAININTRVL", dtRain}, {"ET/interception step", etistep} };
+		if (tstep <= 0.0) {
+			cerr << "\nError: TIMESTEP must be positive." << endl;
+			exit(2);
+		}
+		for (auto &c : chk) {
+			if (c.v <= 0.0 || !isMultiple(c.v, tstep)) {
+				cerr << "\nError: " << c.name << " (" << c.v*60.0 << " min) is not a "
+				     << "whole multiple of TIMESTEP (" << tstep*60.0 << " min)." << endl;
+				exit(2);
+			}
+		}
+	}
+
 	// Adjustments to Time with Rainfall Input
 	
 	double help;
@@ -258,7 +277,7 @@ double tRunTimer::getMetTime(int flag)
 *****************************************************************************/
 int tRunTimer::isGaugeTime(double dt)
 {
-	if((currentTime-tstep)/dt == floor((currentTime-tstep)/dt))
+	if (isMultiple(currentTime - tstep, dt))
 		return 1;
 	else
 		return 0;
@@ -290,7 +309,7 @@ int tRunTimer::Advance( double dt )
 {     
 	currentTime += dt;
 	correctCalendarTime(currentTime, dt, &minute, &hour, &day, &month, &year);
-	return( currentTime < endTime );
+	return( currentTime < endTime - kTimeTol );
 }
 
 /*****************************************************************************
@@ -305,31 +324,20 @@ int tRunTimer::Advance( double dt )
 void tRunTimer::correctCalendarTime(double cTime, double dt, int *mi, 
 									int *hr, int *dy, int *mo, int *yr)
 { 
-	int cntHrs = 0;
-	double minutet;  //Local minute as double
-	
-	minutet = cTime - floor(cTime);
-	
-	if (minutet == 0 && dt < 1) { //Correction for dt < 1
-		(*mi) = 0;
-		cntHrs = 1;
-	}
-	else if (minutet == 0 && dt >= 1) {
-		(*mi) = 0;
-		cntHrs = (int)(ceil(dt));
-	}
-	else if (minutet != 0 && dt < 1) {
-		(*mi) = (int)(minutet*60);         // Convert value to minutes
-		cntHrs = 0;
-	}
-	else if (minutet != 0 && dt >= 1) {
-		(*mi) = (int)((dt - floor(dt))*60);
-		cntHrs = (int)(floor(dt));
-	}
-	else {  // 1 HOUR increment
-		(*mi) = 0;
-		cntHrs = 1;
-	}
+	// Count the whole-hour boundaries crossed between (cTime - dt) and cTime,
+	// with a tolerance so that accumulated floating-point error cannot make
+	// the calendar skip an hour (previously exact tests on the fractional
+	// hour froze the calendar for e.g. 5-minute time steps).
+	const double eps = kTimeTol;
+	long hNow  = (long)floor(cTime + eps);
+	long hPrev = (long)floor(cTime - dt + eps);
+	int cntHrs = (int)(hNow - hPrev);
+	if (cntHrs < 0) cntHrs = 0;
+	double frac = cTime - (double)hNow;   // in [-eps, 1)
+	int mins = (int)floor(frac*60.0 + 1.0e-4);
+	if (mins < 0) mins = 0;
+	if (mins > 59) mins = 59;
+	(*mi) = mins;
 	
 	// Adjust calendar time for required # of hours
 	for (int i = 0; i < cntHrs; i++) {
@@ -371,7 +379,7 @@ void tRunTimer::correctCalendarTime(double cTime, double dt, int *mi,
 *****************************************************************************/
 int tRunTimer::CheckOutputTime() 
 {	
-	if ( currentTime >= nextOutputTime ) {
+	if ( currentTime >= nextOutputTime - kTimeTol ) {
 		nextOutputTime += outputInterval;
 		return 1;
 	}
@@ -387,7 +395,7 @@ int tRunTimer::CheckOutputTime()
 *****************************************************************************/
 int tRunTimer::CheckSpatialOutputTime() 
 {	
-	if ( currentTime >= nextSPOutputTime ) {
+	if ( currentTime >= nextSPOutputTime - kTimeTol ) {
 		nextSPOutputTime += SPOutputInterval;
 		return 1;
 	}
@@ -403,7 +411,7 @@ int tRunTimer::CheckSpatialOutputTime()
 *****************************************************************************/
 int tRunTimer::IsFinished() 
 {	
-	return( currentTime >= endTime );
+	return( currentTime >= endTime - kTimeTol );
 }
 
 //=========================================================================
@@ -438,7 +446,7 @@ double tRunTimer::get_abs_hour(double t) {
 	return (currentTime+t); }
 
 int tRunTimer::getStepForSpecifiedDT(double time, double dtrf) {
-	return ( (int)ceil(time/dtrf) ); } 
+	return ( (int)ceil(time/dtrf - kTimeTol/dtrf) ); } 
 
 //=========================================================================
 //
