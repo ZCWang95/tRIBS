@@ -452,7 +452,14 @@ double tNode::ComputeVoronoiArea()
 			//checking polygon edge is on boundary and ccw edge's RVtx is on
 			//wrong side of bndy edge...
 			// CJC 2025 debug if statement wouldn't execute for voronoi connected to outlet point causing area to be equal to last node
-			if( ce->getDestinationPtrNC()->getBoundaryFlag() != kNonBoundary && ne->getDestinationPtrNC()->getBoundaryFlag() != kNonBoundary )
+			// Clip only against real domain boundaries (closed edge or open outlet).
+			// Testing != kNonBoundary also matched stream nodes (kStream), so cells
+			// beside a channel were clipped along the stream line (v5.3.0 regression).
+			int bf0 = ce->getDestinationPtrNC()->getBoundaryFlag();
+			int bf1 = ne->getDestinationPtrNC()->getBoundaryFlag();
+			bool onBnd0 = (bf0 == kClosedBoundary || bf0 == kOpenBoundary);
+			bool onBnd1 = (bf1 == kClosedBoundary || bf1 == kOpenBoundary);
+			if( onBnd0 && onBnd1 )
 			{
 				bn0 = ce->getDestinationPtrNC();
 				bn1 = ne->getDestinationPtrNC();
