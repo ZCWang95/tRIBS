@@ -896,6 +896,10 @@ void tHydroModel::UnSaturatedZone(double dt)
 		qrunon = 0.0;
 		if (RunOnoption)
 			qrunon = GetCellRunon( cn, dt );
+		// Store this step's run-on depth (horizontal-plane mm, like Srf) so
+		// SetCellRunon() deducts the consumed donor runoff with the current
+		// value; previously RunOn was never set here and stayed stale/zero.
+		cn->setRunOn(qrunon/Cos*dt);
 
 		// Calculate accumulated rain [m^3]
 		TotRain += (Ractual*dt*cn->getVArea()/1000.);
@@ -1135,7 +1139,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//----------------
 			case WTDropsFromSurf:
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 				if (R1 < 0.0)
 					NwtNew = Newton(fabs(R1*dt), 0.0);
 
@@ -1193,7 +1197,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//----------------
 			case IntStormBelow:
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 
 
                 Mdelt = Ths*NwtOld - (MuOld + R1*dt); // Pixel moisture deficit
@@ -1236,7 +1240,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 				MuNew  = MuOld + R1*dt;
 				NwtNew = NwtOld;
 				MiNew  = MiOld;
@@ -1492,7 +1496,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//---------------
 			case Storm_Evol:
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 				Mdelt = Ths*NwtOld - (MuOld + R1*dt);
 				NwtNew = Newton(Mdelt, NwtOld);
 				RiNew = RuNew = 0.0;
@@ -1529,7 +1533,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 				NwtNew= NwtOld;
 				MuNew = MuOld + R1*dt;
@@ -1796,7 +1800,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 				NwtNew = NwtOld;
 				MuNew = MuOld + R1*dt;
@@ -1990,7 +1994,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 							// The newcoming moisture is not taken into account
 							// define the flux based on old state variables
 
-							R1 = (R + (QpIn-QpOut))*Cos;
+							R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 							// Infiltration excess runoff is generated
 							if (R1 >= qn) {
@@ -3993,11 +3997,7 @@ double tHydroModel::GetCellRunon( tCNode *cn, double DTUS )
 
 				// Account for area and slope differences [mm hour^-1]
 				// 'Cos' of 'cnn' has been accounted for in setSrf()
-				runon += ((cnn->getSrf())/DTUS)*
-				(cnn->getVArea()) / ((cn->getVArea())/Cos);
-
-				// Account for area and slope differences [mm hour^-1]
-				// 'Cos' of 'cnn' has been accounted for in setSrf()
+				// (this term was previously added twice)
 				runon += ((cnn->getSrf())/DTUS)*(cnn->getVArea()) / ((cn->getVArea())/Cos);
 			}
 		}
