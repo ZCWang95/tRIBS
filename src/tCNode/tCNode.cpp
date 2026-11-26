@@ -1282,6 +1282,8 @@ void tCNode::writeRestart(ostream& rStr) const
   // elapsed-time accumulators that gate moisture-front and canopy-reset logic.
   BinaryWrite(rStr, StormLength);
   BinaryWrite(rStr, intstorm);
+  // Groundwater volume deferred by the deadband (restart format 6.5)
+  BinaryWrite(rStr, gwCarry);
 
   // Kinematic routing queues
   int size;
@@ -1368,6 +1370,7 @@ void tCNode::readRestartBody(istream& rStr)
   // Interstorm counters
   BinaryRead(rStr, StormLength);
   BinaryRead(rStr, intstorm);
+  BinaryRead(rStr, gwCarry);
 
   // Kinematic routing queues
   int size;
@@ -1388,7 +1391,7 @@ void tCNode::readRestartBody(istream& rStr)
 void tCNode::skipRestartBody(istream& rStr)
 {
   double d;
-  for (int i = 0; i < 25; i++) BinaryRead(rStr, d);
+  for (int i = 0; i < 26; i++) BinaryRead(rStr, d);  // 25 states + gwCarry
   int32_t count; int iv;
   BinaryRead(rStr, count);
   for (int i = 0; i < count; i++) BinaryRead(rStr, iv);

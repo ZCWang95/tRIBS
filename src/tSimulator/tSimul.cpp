@@ -684,7 +684,7 @@ void Simulator::writeRestart(char* directory) const
   if (tParallel::isMaster()) {
     fstream rStr;
     rStr.open(sFile.str().c_str(), ios::out|ios::binary);
-    uint32_t magic = 0x54524853u, schema = 2u, verMaj = 6u, verMin = 4u;
+    uint32_t magic = 0x54524853u, schema = 2u, verMaj = 6u, verMin = 5u;
     BinaryWrite(rStr, magic);   BinaryWrite(rStr, schema);
     BinaryWrite(rStr, verMaj);  BinaryWrite(rStr, verMin);
     BinaryWrite(rStr, ct);      BinaryWrite(rStr, yr);
@@ -704,7 +704,7 @@ void Simulator::writeRestart(char* directory) const
 
   fstream rStr;
   rStr.open(sFile.str().c_str(), ios::out|ios::binary);
-  uint32_t magic = 0x54524853u, schema = 1u, verMaj = 6u, verMin = 4u;
+  uint32_t magic = 0x54524853u, schema = 1u, verMaj = 6u, verMin = 5u;
   BinaryWrite(rStr, magic);   BinaryWrite(rStr, schema);
   BinaryWrite(rStr, verMaj);  BinaryWrite(rStr, verMin);
   BinaryWrite(rStr, ct);      BinaryWrite(rStr, yr);
@@ -760,6 +760,11 @@ void Simulator::readRestart(tInputFile &InFl)
 
   BinaryRead(rStr, verMaj);
   BinaryRead(rStr, verMin);
+  if (verMaj != 6u || verMin < 5u) {
+    cerr << "ERROR: Restart file format " << verMaj << "." << verMin
+         << " predates 6.5 (no deferred groundwater state); regenerate it with this version." << endl;
+    exit(1);
+  }
 
   double   fileCt;
   int32_t  yr, mo, dy, hr, snOpt, totalN, totalOut;
