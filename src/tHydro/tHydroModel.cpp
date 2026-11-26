@@ -2047,15 +2047,27 @@ void tHydroModel::UnSaturatedZone(double dt)
 								ThRiNf = get_InitMoist_depthZ(NfNew);
 								NfNew += (MuNew - (AA+BB))/(Ths-ThRiNf);
 								if (NfNew >= (NwtNew+Psib)) {
-									if (MuNew >= (NwtOld*Ths))
-										sbsrf += (MuNew - NwtOld*Ths);
-									NwtNew = 0.0;
-									RiNew = RuNew = 0.0;
-									MiNew = MuNew = 0.0;
-									NfNew = NtNew = 0.0;
+									// Front reached the capillary fringe. A full column
+									// saturates and sheds the excess as a RATE (was missing
+									// /dt); an underfilled column raises the water table
+									// instead of being marked saturated (which created water).
+									if (MuNew >= (NwtOld*Ths)) {
+										sbsrf += (MuNew - NwtOld*Ths)/dt;
+										NwtNew = 0.0;
+										RiNew = RuNew = 0.0;
+										MiNew = MuNew = 0.0;
+										NfNew = NtNew = 0.0;
+									}
+									else {
+										NwtNew = Newton(NwtOld*Ths - MuNew, 0.0);
+										MuNew = MiNew = get_Total_Moist(NwtNew);
+										RiNew = RuNew = 0.0;
+										NfNew = NtNew = NwtNew;
+									}
 								}
 								else {
-									MuNew = AA+BB;
+									// The front was advanced to hold MuNew; keep MuNew
+									// (resetting it to AA+BB deleted the surplus).
 									RuNew = Ksat*F*NfNew/expm1(F*NfNew);
 								}
 							}
