@@ -2186,6 +2186,12 @@ void tHydroModel::UnSaturatedZone(double dt)
 
 		cn->addSrf_Hr(srf*dt); // WR debug 02062024-- this scaled by dt so appears that it is only a total (mm), but its re-set every hour it the total runoff in an hour as written to .pixel file
 		cn->setsrf(srf*dt);
+
+		// Run-on bookkeeping for this receiver, done here (nodes are visited
+		// upstream to downstream) so that donors are final when read and each
+		// donor is deducted exactly once, by its single downstream receiver.
+		if (RunOnoption)
+			SetCellRunon( cn, cn->getSrf()/dt, cn->getRunOn()/dt, dt, 1 );
 		cn->addCumSrf(srf*dt);
 		cn->setsbsrf(sbsrf*dt);
 		cn->sethsrf(hsrf*dt);
@@ -2400,14 +2406,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 		}
 	}
 
-	// In order to properly take care of the actual generated runoff in the element
-	if (RunOnoption) {
-		cn = nodIter.FirstP();
-		while ( nodIter.IsActive() ) {
-			SetCellRunon( cn, cn->getSrf()/dt, cn->getRunOn()/dt, dt, 1 );
-			cn = nodIter.NextP();
-		}
-	}
+	// Run-on adjustment is now applied per node inside the loop above.
 }
 
 //=========================================================================
