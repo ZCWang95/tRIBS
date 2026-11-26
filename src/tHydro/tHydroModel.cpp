@@ -3277,7 +3277,11 @@ void tHydroModel::SaturatedZone(double dtGW)
 		DtoBedrock = cn->getBedrockDepth(); // added by CJC2020
 
 		// Calculate approximate water table depth (Cos to get actual area)
-		NwtNew = NwtOld + dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/(Area*Ths);
+		// Lateral volume this step plus any volume deferred by the deadband
+		// in earlier steps [mm*m^2]; previously small exchanges were discarded.
+		double gwVol = dtGW*(cn->getGwaterChng()*1.0E-6) + cn->getGwCarry();
+		cn->setGwCarry(0.0);
+		NwtNew = NwtOld + gwVol*Cos/(Area*Ths);
 		if (NwtNew < 0.0) {
 			satsrf = fabs(NwtNew*Ths)/dtGW;
 			NwtNew=0.0;
@@ -3320,6 +3324,9 @@ void tHydroModel::SaturatedZone(double dtGW)
 
 				//----------------
 			case GW_Initial:
+				// Change below the 1e-3 mm deadband: keep the state, but defer the
+				// volume to the next GW step instead of discarding it.
+				cn->setGwCarry(gwVol);
 				NwtNew=NwtOld;
 				MuNew=MuOld;
 				MiNew=MiOld;
@@ -3459,7 +3466,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 								// of moisture in the top layer: adjust everything else
 								if (Mdelt >= NfOld*Ths) {
 									// Total influx from the saturated zone
-									Mdelt = -dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/Area;
+									Mdelt = -gwVol*Cos/Area;
 									NwtNew = Newton((Ths*NwtOld - (MuOld+Mdelt)), (NtOld-Psib));
 									MuNew = MiNew = get_Total_Moist(NwtNew);
 									RiNew = RuNew = 0.0;
@@ -3526,7 +3533,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 								// There is groundwater - unsaturated zone interaction
 								if (NfNew >= (NwtNew+Psib)) {
 									if (NtOld > 0.0) {
-										Mdelt = -dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/Area;
+										Mdelt = -gwVol*Cos/Area;
 										NwtOld = dM3;
 										NwtNew = Newton((Ths*NwtOld - (MuOld+Mdelt)),(NtOld-Psib));
 										MuNew = MiNew = get_Total_Moist(NwtNew);
@@ -3553,7 +3560,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 
 						// Defined Nwt has reached NfOld
 						else {
-							Mdelt = -dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/Area;
+							Mdelt = -gwVol*Cos/Area;
 							NwtNew = Newton((Ths*NwtOld - (MuOld+Mdelt)), NwtOld);
 							MuNew = MiNew = get_Total_Moist(NwtNew);
 							RiNew=RuNew=0.0;
