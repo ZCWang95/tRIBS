@@ -2964,6 +2964,10 @@ void tEvapoTrans::setToNode(tCNode* cNode)
 		cNode->setAvEvapFract((cNode->getAvEvapFract()*(te-1.0) + tmp)/te);
 
 	cNode->setSheltFact(shelterFactorGlobal);
+	// Land-view factor is geometric; compute it for this node so the exported
+	// value is not left over from the last daylight node processed.
+	if ((shelterOption > 1) && (shelterOption < 4))
+		landRefGlobal = 0.5*(1 + cos(slope)) - shelterFactorGlobal;
 	cNode->setLandFact(landRefGlobal);	
 	// Incoming shortwave energy over this ET step in kJ/m2: inShortR is W/m2,
 	// x seconds gives J/m2, /1000 gives kJ/m2. This must match the units of

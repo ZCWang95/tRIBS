@@ -3711,7 +3711,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 
 		cn->addSrf_Hr(srf*dtGW);// WR debug 02062024, this is not in hours?
 		cn->setsrf(cn->getSrf()+srf*dtGW); // this is a total depth in mm#
-		cn->addCumSrf(cn->getSrf()); // Added line compared to old tRIBS version, not documented CJC 2022 //WRdebug 02062024: Above line was called, then called again in addCumSrf doubling the
+		cn->addCumSrf(srf*dtGW); // add only the newly generated GW runoff; adding getSrf() re-counted this step's unsaturated-zone runoff
 		cn->setsatsrf(satsrf*dtGW);
 		cn->setesrf(esrf*dtGW);
 
