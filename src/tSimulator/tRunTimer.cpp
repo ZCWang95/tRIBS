@@ -431,13 +431,13 @@ double tRunTimer::getSpatialOutputIntervalSec() {
 	return SPOutputInterval*3600.0; }
 
 int tRunTimer::getElapsedSteps(double timeelapsed) {  
-	return (int)( timeelapsed/tstep ); }  
+	return (int)( timeelapsed/tstep + kTimeTol/tstep ); }  
 
 int tRunTimer::getElapsedETISteps(double timeelapsed) {  
-	return (int)( timeelapsed/etistep ); }  
+	return (int)( timeelapsed/etistep + kTimeTol/etistep ); }  
 
 int tRunTimer::getElapsedMETSteps(double timeelapsed) {  
-	return (int)( timeelapsed/metstep ); }  
+	return (int)( timeelapsed/metstep + kTimeTol/metstep ); }  
 
 int tRunTimer::getResStep(double time) {
 	return ( (int)floor((time+currentTime)/outputInterval) ); }  

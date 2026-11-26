@@ -258,7 +258,7 @@ void Simulator::simulation_loop(tHydroModel *Moisture, tKinemat *Flow,
 #endif
 
       // Write restart files
-      if ( (optrestart == 1 || optrestart == 3) && timer->getCurrentTime() >= nextRestartDump) {
+      if ( (optrestart == 1 || optrestart == 3) && timer->getCurrentTime() >= nextRestartDump - tRunTimer::kTimeTol) {
           writeRestart(restartDir);
           nextRestartDump += restartIntrvl;
       }
@@ -577,12 +577,12 @@ void Simulator::get_next_mrain(int mode)
 *****************************************************************************/
 void Simulator::get_next_met() 
 {    
-	if (met_hour < timer->getCurrentTime() ) { 
+	if (met_hour < timer->getCurrentTime() - tRunTimer::kTimeTol ) { 
 		timer->addMetTime(1);
 		met_hour = timer->getMetTime(1);
 	}
 	
-	if (eti_hour < timer->getCurrentTime() ) { 
+	if (eti_hour < timer->getCurrentTime() - tRunTimer::kTimeTol ) { 
 		timer->addMetTime(2);
 		eti_hour = timer->getMetTime(2);
 	}
