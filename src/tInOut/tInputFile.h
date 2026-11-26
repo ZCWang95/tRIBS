@@ -61,6 +61,7 @@ public:
   char*  GetInFileName() { return InFileName; } 
 
 private:
+  bool findItem( const char *itemCode, std::string &value );
   ifstream infile;
   char InFileName[kMaxNameSize]; 
 };
