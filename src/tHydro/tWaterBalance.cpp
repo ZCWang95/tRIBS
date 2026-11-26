@@ -303,20 +303,26 @@ void tWaterBalance::BasinStorage( double time )
 	
 	BasinCanopy = BasinUnSaturated = BasinRunoff = 0.0;
 	BasinSaturated = BasinRainfall = BasinEvaporation = 0.0;
-    BasinSaturated_old = BasinSaturated_old = 0.0;
+    BasinSaturated_old = BasinUnSaturated_old = 0.0;
 
     Balance = 0;
 	
+	// Storages are snapshots summed over ALL nodes (the previous '=' kept
+	// only the last node). Soil depths are slope-normal, so their volume is
+	// depth * VArea / cos(slope); canopy storage refers to the vegetated
+	// fraction and is weighted by it.
 	while(nodeIter.IsActive()){
-        //WR 12192023: set stores to snapshots in time, not cumulative values, (i.e. removed +=)
-		BasinCanopy = cNode->getCanStorage()*(cNode->getVArea()/1000.0);//WR 12192023:  Needs to be scaled by veg fract?
-		BasinRainfall += cNode->getRain()*(cNode->getVArea()/1000.0) * unsStep/60.0;
-		BasinEvaporation+= cNode->getEvapoTrans()*(cNode->getVArea()/1000.0)* unsStep/60.0;//WR 12192023: All ready scaled with vegetation fraciton
-		BasinRunoff += cNode->getSrf()*(cNode->getVArea()/1000.0);
-        BasinUnSaturated_old = cNode->getMuOld()*(cNode->getVArea()/1000.0);
-        BasinSaturated_old = cNode->getThetaS()*(cNode->getBedrockDepth() - cNode->getNwtOld())*(cNode->getVArea()/1000.0);
-        BasinUnSaturated = cNode->getMuNew()*(cNode->getVArea()/1000.0);
-		BasinSaturated = cNode->getThetaS()*(cNode->getBedrockDepth() - cNode->getNwtNew())*(cNode->getVArea()/1000.0); //WR 12192023:  Needs to be scaled with porosity correct?
+		double A = cNode->getVArea()/1000.0;
+		double s = cNode->getFlowEdg()->getSlope();
+		double cs = (s > 0.0) ? 1.0/sqrt(1.0 + s*s) : 1.0;
+		BasinCanopy += cNode->getCanStorage()*cNode->getVegFraction()*A;
+		BasinRainfall += cNode->getRain()*A * unsStep/60.0;
+		BasinEvaporation+= cNode->getEvapoTrans()*A* unsStep/60.0;
+		BasinRunoff += cNode->getSrf()*A;
+		BasinUnSaturated_old += cNode->getMuOld()*A/cs;
+		BasinSaturated_old += cNode->getThetaS()*(cNode->getBedrockDepth() - cNode->getNwtOld())*A/cs;
+		BasinUnSaturated += cNode->getMuNew()*A/cs;
+		BasinSaturated += cNode->getThetaS()*(cNode->getBedrockDepth() - cNode->getNwtNew())*A/cs;
 		cNode = nodeIter.NextP();
 	}
 
@@ -347,7 +353,7 @@ void tWaterBalance::BasinStorage( double time )
 	BasinStorages[4] = BasinSaturated;
 	BasinStorages[5] += BasinRunoff;
 	
-	if(time == unsStep/60.0){
+	if(fabs(time - unsStep/60.0) < 1.0e-6){
 		cout<<"\n\tInitial Estimates";
 		this->Print(BasinStorages);
 	}
