@@ -990,7 +990,11 @@ void tSnowPack::callSnowIntercept(tCNode *node, tIntercept *interceptModel, int 
         // arriving this timestep, and the intercepted mass must be converted
         // back to a rate when debited from throughfall (netPrecipitation is
         // consumed as mm/hr downstream). CJC2026
-        Isnow = 0.7 * (Imax - Iold) * (1 - exp(-(precip * timeSteph) / Imax));
+        // Only the solid fraction is intercepted as canopy snow; the liquid
+        // fraction passes through as throughfall (previously rain falling on a
+        // snow-laden canopy was stored as snow).
+        double snowIn = precip * snowFracCalc();
+        Isnow = 0.7 * (Imax - Iold) * (1 - exp(-(snowIn * timeSteph) / Imax));
         I = Iold + Isnow;
 
         //precip minus intercepted snow (i.e. throughfall), kept as a rate (mm/hr)
