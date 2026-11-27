@@ -183,8 +183,8 @@ protected:
   // |F| <= solverRelTol * (row inflow + outflow + |lateral| + storage rate) + solverAbsTol [m3/s]
   double  solverRelTol, solverAbsTol;
   int     kwExit;           // last KinematWave exit: 1 initial guess, 2 function test, 3 line search stalled, 4 spurious minimum, 5 step test, 6 MAXITS
-  long    nReachSolves, nSubstepSolves, nFailedSolves;
-  double  solverResidVol, failedResidVol;  // net equation residual volume [m3], positive = water created
+  long    nReachSolves, nFailedSolves, nDryRows;
+  double  solverResidVol, failedResidVol, dryResidVol;  // net equation residual volume [m3], positive = water created
   double  *clis, *NodeLoss, *grossLat; // ASM not sure if double is correct
   double  ParallelPerc, IndividualPerc; //ASM test to make parallel percolation
   double  Ft_init,Ft,ThetaResid,PoreInd,PsiB,PsiF,DeltTh,test,Ft_prime,Ft_previous,IntStormVar,IntStormMax,rate; //ASM Green Ampt variables

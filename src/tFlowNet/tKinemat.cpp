@@ -61,8 +61,8 @@ tKinemat::tKinemat(SimulationControl *sPtr, tMesh<tCNode> *gridRef, tInputFile &
     solverRelTol = 1.0e-6;
     solverAbsTol = 1.0e-10;
     kwExit = 0;
-    nReachSolves = nSubstepSolves = nFailedSolves = 0;
-    solverResidVol = failedResidVol = 0.0;
+    nReachSolves = nFailedSolves = nDryRows = 0;
+    solverResidVol = failedResidVol = dryResidVol = 0.0;
     NodeLoss = clis = NULL; // ASM 2/9/2017 clis stands for channel loss and is supposed to mimic the ais, bis etc.
 
     // Lateral influx time increment [hours]. Hillslope runoff is bucketed into
@@ -214,11 +214,10 @@ tKinemat::~tKinemat() {
     }
     OutletNode->deleteDataStack();
 
-    Cout << "Channel routing solver: " << nReachSolves << " reach solves, "
-         << nSubstepSolves << " converged only with substeps, " << nFailedSolves
-         << " did not converge; net equation residual " << solverResidVol
-         << " m3 (of which " << failedResidVol << " m3 in unconverged solves; positive = water created)"
-         << endl;
+    Cout << "Channel routing solver: " << nReachSolves << " reach solves, " << nFailedSolves
+         << " not converged; net equation residual " << solverResidVol << " m3 (positive = water created), "
+         << failedResidVol << " m3 in unconverged solves, of which " << dryResidVol << " m3 in "
+         << nDryRows << " rows of dry nodes whose outflow exceeds every supply (central scheme)" << endl;
     Cout << "tKinemat Object has been destroyed..." << endl << flush;
 }
 
@@ -714,7 +713,7 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
                 }
             }
 
-            // Run kinematic wave routing model (validated, with substep retry)
+            // Run kinematic wave routing model (validated)
             status = SolveReachStep(hOld, Feff, check);
 
             // With transmission losses, book as loss only what the solved levels
@@ -738,15 +737,9 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
                 rv += Feff[r] * dt;
             nReachSolves++;
             solverResidVol += rv;
-            if (status == 1)
-                nSubstepSolves++;
-            if (status == 2) {
+            if (status != 0) {
                 nFailedSolves++;
                 failedResidVol += rv;
-                if (nFailedSolves <= 5)
-                    Cout << "Warning: channel routing did not converge for reach " << id
-                         << " (" << n << " nodes) at t = " << timer->getCurrentTime()
-                         << " h; residual " << rv << " m3" << endl;
             }
         }
         delete[] hOld;
@@ -1473,60 +1466,41 @@ bool tKinemat::RowsConverged(const double *F, const double *h, const double *hSt
 **  tKinemat::SolveReachStep(hOld, Feff, check)
 **
 **  Solves the current reach for one routing step from levels hOld and
-**  validates the result by evaluating every equation at the returned levels
-**  (whatever exit the Newton solver took). If a row does not converge, the
-**  step is repeated from hOld with 2, 4 and 8 substeps (same inflow, lateral
-**  inflow and boundary level; storage coefficients for the shorter step).
-**  Feff returns the per-row residual volume over the step divided by dt
-**  [m3/s]. Returns 0 (converged), 1 (converged with substeps) or 2 (not
-**  converged; the 8-substep result is kept).
+**  validates the result by evaluating every equation at the returned levels,
+**  whatever exit the Newton solver took. Feff returns the per-row residual
+**  [m3/s]. Returns 0 (all rows converged) or 2 (not converged; the levels are
+**  kept and the residual is reported). Unconverged rows at dry nodes whose
+**  outflow (set by the downstream node in the central Galerkin scheme) exceeds
+**  inflow, lateral inflow and stored water have no non-negative solution at
+**  any time step; their residual is counted separately (nDryRows, dryResidVol).
 **
 *****************************************************************************/
 int tKinemat::SolveReachStep(const double *hOld, double *Feff, int *check) {
-    int status = 2;
-    double dtFull = dt;
-    double *F = new double[n];
-    double *hStart = new double[n];
-    for (int sub = 1; sub <= 8; sub *= 2) {
-        if (sub > 1) {
-            for (int i = 0; i < n; i++)
-                his[i] = hOld[i];
-            dt = dtFull / sub;
-            ComputeCoefficientArrays();
-        }
-        bool ok = true;
-        for (int r = 0; r < m; r++)
-            Feff[r] = 0.0;
-        for (int s = 0; s < sub; s++) {
-            for (int i = 0; i < n; i++)
-                hStart[i] = his[i];
-            if (n == 2)
-                SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
-            else
-                KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
-            for (int i = 0; i < n; i++)
-                if (his[i] < 0.0) his[i] = 0.0;
-            if (n == 2)
-                F[0] = TwoNodeResidual(his[1], hStart);
-            else
-                ComputeFunction(F, C, Y1, Y2, Y3, reis, his + 1, hStart, qit, his[0], n);
-            if (!RowsConverged(F, his, hStart))
-                ok = false;
-            for (int r = 0; r < m; r++)
-                Feff[r] += F[r] / sub;
-        }
-        if (sub > 1) {
-            dt = dtFull;
-            ComputeCoefficientArrays();
-        }
-        if (ok) {
-            status = (sub == 1) ? 0 : 1;
-            break;
+    const double fk2 = 5. / 3.;
+    if (n == 2)
+        SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
+    else
+        KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
+    for (int i = 0; i < n; i++)
+        if (his[i] < 0.0) his[i] = 0.0;
+    if (n == 2)
+        Feff[0] = TwoNodeResidual(his[1], hOld);
+    else
+        ComputeFunction(Feff, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
+    if (RowsConverged(Feff, his, hOld))
+        return 0;
+    for (int r = 0; r < m; r++) {
+        if (his[r + 1] > 1.1e-6)
+            continue;
+        double qin = (r == 0) ? qit : 0.5 * C[r] * pow(his[r], fk2);
+        double qout = (r < m1) ? 0.5 * C[r + 2] * pow(his[r + 2], fk2) : 0.5 * C[m] * pow(his[m], fk2);
+        double supply = qin + ((reis[r] > 0.0) ? reis[r] : 0.0) + Y2[r] * hOld[r + 1];
+        if (qout > supply && Feff[r] > 0.0) {
+            nDryRows++;
+            dryResidVol += Feff[r] * dt;
         }
     }
-    delete[] F;
-    delete[] hStart;
-    return status;
+    return 2;
 }
 
 /*****************************************************************************
@@ -1774,8 +1748,8 @@ void tKinemat::SolveForTwoNodeReach(double *Cd, double *Y1d,
 
     // c3 > 0: no non-negative level satisfies the equation (outflow and storage
     // change exceed the supply even when the link empties). The empty link has
-    // the smallest residual; SolveReachStep detects the residual and retries
-    // with substeps. (Previously the old level was kept.)
+    // the smallest residual; SolveReachStep reports it. (Previously the old
+    // level was kept.)
     if (c3 > 0.0)
         XX = 0.0;
     else
