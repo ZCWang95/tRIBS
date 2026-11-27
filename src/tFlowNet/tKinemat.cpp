@@ -58,6 +58,11 @@ tKinemat::tKinemat(SimulationControl *sPtr, tMesh<tCNode> *gridRef, tInputFile &
     CountLimit = Count = 0; //ASM
     PsiB = PoreInd = 0.0;//ASM
     grossLat = NULL;
+    solverRelTol = 1.0e-6;
+    solverAbsTol = 1.0e-10;
+    kwExit = 0;
+    nReachSolves = nSubstepSolves = nFailedSolves = 0;
+    solverResidVol = failedResidVol = 0.0;
     NodeLoss = clis = NULL; // ASM 2/9/2017 clis stands for channel loss and is supposed to mimic the ais, bis etc.
 
     // Lateral influx time increment [hours]. Hillslope runoff is bucketed into
@@ -209,6 +214,11 @@ tKinemat::~tKinemat() {
     }
     OutletNode->deleteDataStack();
 
+    Cout << "Channel routing solver: " << nReachSolves << " reach solves, "
+         << nSubstepSolves << " converged only with substeps, " << nFailedSolves
+         << " did not converge; net equation residual " << solverResidVol
+         << " m3 (of which " << failedResidVol << " m3 in unconverged solves; positive = water created)"
+         << endl;
     Cout << "tKinemat Object has been destroyed..." << endl << flush;
 }
 
@@ -685,6 +695,8 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
 
         bool lossOn = (percolationOption == 1 || percolationOption == 2);
         double *hOld = new double[n];   // levels at time t, needed to evaluate the solved equations
+        double *Feff = new double[n];   // per-row equation residual over the step [m3/s]
+        int status = 0;
         for (int i = 0; i < n; i++)
             hOld[i] = his[i];
 
@@ -702,15 +714,8 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
                 }
             }
 
-            // Run kinematic wave routing model
-            if (NNodesIter.DatRef() == 2)
-                SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
-            else
-                KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
-
-            // Clamp computed water depths to zero (negative depths make pow(h, 5/3) NaN)
-            for (int i = 0; i < n; i++)
-                if (his[i] < 0.0) his[i] = 0.0;
+            // Run kinematic wave routing model (validated, with substep retry)
+            status = SolveReachStep(hOld, Feff, check);
 
             // With transmission losses, book as loss only what the solved levels
             // removed. If sinks had to be reduced, solve again from the levels at
@@ -718,13 +723,34 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
             // reconciled without a further solve.
             if (!lossOn)
                 break;
-            double cut = ReconcileChannelLoss(hOld);
+            double cut = ReconcileChannelLoss(Feff);
             if (pass == 2 || cut <= 1.0e-12 + 1.0e-9 * Preach)
                 break;
             for (int i = 0; i < n; i++)
                 his[i] = hOld[i];
         }
+
+        // Solver bookkeeping: the remaining residual of the solved equations is
+        // water the routing step created (> 0) or removed (< 0).
+        {
+            double rv = 0.0;
+            for (int r = 0; r < m; r++)
+                rv += Feff[r] * dt;
+            nReachSolves++;
+            solverResidVol += rv;
+            if (status == 1)
+                nSubstepSolves++;
+            if (status == 2) {
+                nFailedSolves++;
+                failedResidVol += rv;
+                if (nFailedSolves <= 5)
+                    Cout << "Warning: channel routing did not converge for reach " << id
+                         << " (" << n << " nodes) at t = " << timer->getCurrentTime()
+                         << " h; residual " << rv << " m3" << endl;
+            }
+        }
         delete[] hOld;
+        delete[] Feff;
 
         // Assign reach percolation (accepted loss) to total channel percolation ASM 2/10/2017
         Pchannel += Preach;
@@ -1334,8 +1360,7 @@ void tKinemat::AssignLateralInflux() {
 *****************************************************************************/
 void tKinemat::ApplyChannelLossDemand(int i) {
     grossLat[i] = reis[i];
-    double massCoef = (n == 2) ? 0.5 * Y2[0] : Y2[i];  // two-node solver uses half of Y2
-    double avail = massCoef * his[i + 1];
+    double avail = Y2[i] * his[i + 1];
     if (reis[i] > 0.0)
         avail += reis[i];
     if (his[i] > 0.0)
@@ -1360,8 +1385,8 @@ void tKinemat::ApplyChannelLossDemand(int i) {
 *****************************************************************************/
 double tKinemat::TwoNodeResidual(double X, const double *hOld) {
     double c1 = 0.5 * C[1];
-    double c2 = 0.5 * Y2[0];
-    double c3 = 2 * Y3[0] * (H0 - hOld[0]) - c2 * hOld[1] - qit - reis[0];
+    double c2 = Y2[0];
+    double c3 = Y3[0] * (H0 - hOld[0]) - c2 * hOld[1] - qit - reis[0];
     return c1 * pow(X, 5. / 3.) + c2 * X + c3;
 }
 
@@ -1383,15 +1408,9 @@ double tKinemat::TwoNodeResidual(double X, const double *hOld) {
 **  The accepted loss leaves the model domain, as before.
 **
 *****************************************************************************/
-double tKinemat::ReconcileChannelLoss(const double *hOld) {
-    double *F = new double[m];
-    if (n == 2) {
-        F[0] = TwoNodeResidual(his[1], hOld);
-    } else {
-        // X = levels of nodes 1..m at t+1; the upper boundary level his[0] is
-        // the one the solver used (H0), or the old level if it did not update.
-        ComputeFunction(F, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
-    }
+double tKinemat::ReconcileChannelLoss(double *F) {
+    // F: per-row residual over the step from SolveReachStep [m3/s]; reduced
+    // here by the accepted cuts so it stays the residual of the booked state.
     double totalCut = 0.0, remainder = 0.0, remaining = 0.0;
     for (int r = 0; r < m; r++) {
         double cut = 0.0;
@@ -1400,9 +1419,10 @@ double tKinemat::ReconcileChannelLoss(const double *hOld) {
             clis[r] -= cut;
             reis[r] += cut;
             totalCut += cut;
+            F[r] -= cut;
         }
-        if (F[r] - cut > 0.0)
-            remainder += F[r] - cut;
+        if (F[r] > 0.0)
+            remainder += F[r];
         remaining += clis[r];
     }
     if (remainder > 0.0 && remaining > 0.0) {
@@ -1412,13 +1432,101 @@ double tKinemat::ReconcileChannelLoss(const double *hOld) {
             clis[r] -= cut;
             reis[r] += cut;
             totalCut += cut;
+            F[r] -= cut;
         }
     }
     Preach = 0.0;
     for (int r = 0; r < m; r++)
         Preach += clis[r];
-    delete[] F;
     return totalCut;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::RowsConverged(F, h, hStart)
+**
+**  Scale-aware convergence test for the routing equations. h holds the levels
+**  of all reach nodes at the end of the step (h[0] = upper boundary), hStart
+**  those at its start. Row r (node r+1) converges when
+**    |F[r]| <= solverRelTol * (inflow + outflow + |lateral| + storage rate)
+**              + solverAbsTol
+**  The previous test was absolute (1e-4 m3/s; 1e-6 for the initial guess),
+**  which accepted unsolved steps on small channels.
+**
+*****************************************************************************/
+bool tKinemat::RowsConverged(const double *F, const double *h, const double *hStart) {
+    const double fk2 = 5. / 3.;
+    for (int r = 0; r < m; r++) {
+        double qin = (r == 0) ? qit : 0.5 * C[r] * pow(h[r], fk2);
+        double qout = (r < m1) ? 0.5 * C[r + 2] * pow(h[r + 2], fk2)
+                               : 0.5 * C[m] * pow(h[m], fk2);
+        double hs = (h[r + 1] > hStart[r + 1]) ? h[r + 1] : hStart[r + 1];
+        double scale = qin + qout + fabs(reis[r]) + Y2[r] * hs;
+        if (!(fabs(F[r]) <= solverRelTol * scale + solverAbsTol))
+            return false;
+    }
+    return true;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::SolveReachStep(hOld, Feff, check)
+**
+**  Solves the current reach for one routing step from levels hOld and
+**  validates the result by evaluating every equation at the returned levels
+**  (whatever exit the Newton solver took). If a row does not converge, the
+**  step is repeated from hOld with 2, 4 and 8 substeps (same inflow, lateral
+**  inflow and boundary level; storage coefficients for the shorter step).
+**  Feff returns the per-row residual volume over the step divided by dt
+**  [m3/s]. Returns 0 (converged), 1 (converged with substeps) or 2 (not
+**  converged; the 8-substep result is kept).
+**
+*****************************************************************************/
+int tKinemat::SolveReachStep(const double *hOld, double *Feff, int *check) {
+    int status = 2;
+    double dtFull = dt;
+    double *F = new double[n];
+    double *hStart = new double[n];
+    for (int sub = 1; sub <= 8; sub *= 2) {
+        if (sub > 1) {
+            for (int i = 0; i < n; i++)
+                his[i] = hOld[i];
+            dt = dtFull / sub;
+            ComputeCoefficientArrays();
+        }
+        bool ok = true;
+        for (int r = 0; r < m; r++)
+            Feff[r] = 0.0;
+        for (int s = 0; s < sub; s++) {
+            for (int i = 0; i < n; i++)
+                hStart[i] = his[i];
+            if (n == 2)
+                SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
+            else
+                KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
+            for (int i = 0; i < n; i++)
+                if (his[i] < 0.0) his[i] = 0.0;
+            if (n == 2)
+                F[0] = TwoNodeResidual(his[1], hStart);
+            else
+                ComputeFunction(F, C, Y1, Y2, Y3, reis, his + 1, hStart, qit, his[0], n);
+            if (!RowsConverged(F, his, hStart))
+                ok = false;
+            for (int r = 0; r < m; r++)
+                Feff[r] += F[r] / sub;
+        }
+        if (sub > 1) {
+            dt = dtFull;
+            ComputeCoefficientArrays();
+        }
+        if (ok) {
+            status = (sub == 1) ? 0 : 1;
+            break;
+        }
+    }
+    delete[] F;
+    delete[] hStart;
+    return status;
 }
 
 /*****************************************************************************
@@ -1657,15 +1765,19 @@ void tKinemat::SolveForTwoNodeReach(double *Cd, double *Y1d,
     // Pay attention, values start from 0...
 
     // XX[0] is the specified by the boundary condition
+    // Same row as the last equation of the general scheme (ComputeFunction,
+    // F[m1]): storage weights 1/3*l_0*b_1 on the unknown node and 1/6*l_0*b_0
+    // on the boundary node (Y2, Y3). The previous weights (1/6 and 1/3) were swapped.
     c1 = 0.5 * Cd[1];
-    c2 = 0.5 * Y2d[0];  // we get 1/6*l_0*b_1/dt
-    c3 = 2 * Y3d[0] * (H0d - HLev[0]) - c2 * HLev[1] - Qit - Reff[0];
+    c2 = Y2d[0];
+    c3 = Y3d[0] * (H0d - HLev[0]) - c2 * HLev[1] - Qit - Reff[0];
 
-    // If c3 is somehow turns out to be positive, just keep the
-    // level from the preceding time step. c3 _must_ be negative
-    // for the equation to have positive roots
+    // c3 > 0: no non-negative level satisfies the equation (outflow and storage
+    // change exceed the supply even when the link empties). The empty link has
+    // the smallest residual; SolveReachStep detects the residual and retries
+    // with substeps. (Previously the old level was kept.)
     if (c3 > 0.0)
-        XX = HLev[1];
+        XX = 0.0;
     else
         XX = rtsafe(polynomialH, c1, c2, c3, 0., 40., 1.0E-6, H0d);
 
@@ -1747,16 +1859,21 @@ void tKinemat::KinematWave(double *c, double *y1,
     // Compute minimization function 'f'
     f = fmin(F, m);
 
-    // Test the initial guess for being root
-    // ...more stringent test than simply TOLF
-    test = 0.0;
-    for (i = 0; i < m; i++) {
-        if (fabs(F[i]) > test)
-            test = fabs(F[i]);
-    }
-    if (test < 0.01 * TOLF) {
-        *check = 0;
-        FREERETURN
+    // Test the initial guess for being root (scale-aware test, see RowsConverged)
+    kwExit = 0;
+    {
+        double *hTry = new double[n];
+        hTry[0] = Hupp;
+        for (i = 0; i < m; i++)
+            hTry[i + 1] = X1[i];
+        bool ok = RowsConverged(F, hTry, HLev);
+        delete[] hTry;
+        if (ok) {
+            *check = 0;
+            kwExit = 1;
+            UpdateHsShifted(X1, HLev, Hupp, m);
+            FREERETURN
+        }
     }
 
     for (sum = 0.0, i = 0; i < m; i++)
@@ -1801,13 +1918,18 @@ void tKinemat::KinematWave(double *c, double *y1,
         lnsrch(m, X, fold, gradf, XR, X1, &f, stpmax, check,
                F, c, y1, y2, y3, Reff, HLev, Qit, Hupp);
 
-        test = 0.0;
-        for (i = 0; i < m; i++) {
-            if (fabs(F[i]) > test)
-                test = fabs(F[i]);  // Pick the maximum value
+        bool fConv;
+        {
+            double *hTry = new double[n];
+            hTry[0] = Hupp;
+            for (i = 0; i < m; i++)
+                hTry[i + 1] = X1[i];
+            fConv = RowsConverged(F, hTry, HLev);
+            delete[] hTry;
         }
-        if (test < TOLF) { // TEST for convergence on function values
+        if (fConv) { // TEST for convergence on function values
             *check = 0;
+            kwExit = 2;
             UpdateHsShifted(X1, HLev, Hupp, m); // Update HLev for t=(j+1)
 
             FREERETURN
@@ -1822,6 +1944,7 @@ void tKinemat::KinematWave(double *c, double *y1,
                     test = temp;
             }
             *check = (test < TOLMIN ? 1 : 0);
+            kwExit = (*check) ? 4 : 3;
             UpdateHsShifted(X1, HLev, Hupp, m); // <--- Update HLev for t=(j+1)
 
             FREERETURN
@@ -1834,13 +1957,17 @@ void tKinemat::KinematWave(double *c, double *y1,
                 test = temp;
         }
         if (test < TOLX) {
+            kwExit = 5;
             UpdateHsShifted(X1, HLev, Hupp, m); //Update HLev for t=(j+1)
 
             FREERETURN
         }
     }
-    cerr << "MAXITS exceeded in newt" << endl << flush;
-    return;
+    // MAXITS: keep the last iterate (previously the levels were left at time t,
+    // dropping the step's inflow); SolveReachStep checks the residual.
+    kwExit = 6;
+    UpdateHsShifted(X1, HLev, Hupp, m);
+    FREERETURN
 }
 
 #undef MAXITS
