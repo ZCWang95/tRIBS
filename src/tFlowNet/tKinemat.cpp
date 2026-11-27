@@ -216,8 +216,8 @@ tKinemat::~tKinemat() {
 
     Cout << "Channel routing solver: " << nReachSolves << " reach solves, " << nFailedSolves
          << " not converged; net equation residual " << solverResidVol << " m3 (positive = water created), "
-         << failedResidVol << " m3 in unconverged solves, of which " << dryResidVol << " m3 in "
-         << nDryRows << " rows of dry nodes whose outflow exceeds every supply (central scheme)" << endl;
+         << failedResidVol << " m3 in unconverged solves; positive residual " << dryResidVol << " m3 in "
+         << nDryRows << " rows at dry nodes whose outflow exceeds every supply (central scheme)" << endl;
     Cout << "tKinemat Object has been destroyed..." << endl << flush;
 }
 
