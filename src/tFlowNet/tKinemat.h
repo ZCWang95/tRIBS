@@ -100,7 +100,7 @@ class tKinemat : public tFlowNet
   void InitializeStreamReach(int, int);
   void AssignLateralInflux();
   void ApplyChannelLossDemand(int);
-  void ReconcileChannelLoss(const double *);
+  double ReconcileChannelLoss(const double *);
   double TwoNodeResidual(double, const double *);
   void PrintFlowStacks(ofstream &, tCNode *);
   void ComputeCoefficientArrays();

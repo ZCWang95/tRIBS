@@ -688,31 +688,42 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
         for (int i = 0; i < n; i++)
             hOld[i] = his[i];
 
-        // Two-node reach: if the sink exceeds what is available even when the
-        // channel empties (residual at zero depth > 0), SolveForTwoNodeReach
-        // keeps the old level and the loss would never be removed. Accept only
-        // the part of the sink that empties the channel.
-        if (lossOn && NNodesIter.DatRef() == 2) {
-            double c3 = TwoNodeResidual(0.0, hOld);
-            if (c3 > 0.0 && clis[0] > 0.0) {
-                double cut = (c3 < clis[0]) ? c3 : clis[0];
-                clis[0] -= cut;
-                reis[0] += cut;
+        for (int pass = 0; ; pass++) {
+            // Two-node reach: if the sink exceeds what is available even when the
+            // channel empties (residual at zero depth > 0), SolveForTwoNodeReach
+            // keeps the old level and the loss would never be removed. Accept only
+            // the part of the sink that empties the channel.
+            if (lossOn && NNodesIter.DatRef() == 2) {
+                double c3 = TwoNodeResidual(0.0, hOld);
+                if (c3 > 0.0 && clis[0] > 0.0) {
+                    double cut = (c3 < clis[0]) ? c3 : clis[0];
+                    clis[0] -= cut;
+                    reis[0] += cut;
+                }
             }
+
+            // Run kinematic wave routing model
+            if (NNodesIter.DatRef() == 2)
+                SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
+            else
+                KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
+
+            // Clamp computed water depths to zero (negative depths make pow(h, 5/3) NaN)
+            for (int i = 0; i < n; i++)
+                if (his[i] < 0.0) his[i] = 0.0;
+
+            // With transmission losses, book as loss only what the solved levels
+            // removed. If sinks had to be reduced, solve again from the levels at
+            // time t with the accepted sinks (at most twice); the last pass is
+            // reconciled without a further solve.
+            if (!lossOn)
+                break;
+            double cut = ReconcileChannelLoss(hOld);
+            if (pass == 2 || cut <= 1.0e-12 + 1.0e-9 * Preach)
+                break;
+            for (int i = 0; i < n; i++)
+                his[i] = hOld[i];
         }
-
-        // Run kinematic wave routing model
-        if (NNodesIter.DatRef() == 2)
-            SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
-        else
-            KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
-
-        // Clamp computed water depths to zero (negative depths make pow(h, 5/3) NaN),
-        // then, with transmission losses, book as loss only what the solved levels removed.
-        for (int i = 0; i < n; i++)
-            if (his[i] < 0.0) his[i] = 0.0;
-        if (lossOn)
-            ReconcileChannelLoss(hOld);
         delete[] hOld;
 
         // Assign reach percolation (accepted loss) to total channel percolation ASM 2/10/2017
@@ -1312,21 +1323,23 @@ void tKinemat::AssignLateralInflux() {
 **
 **  tKinemat::ApplyChannelLossDemand(i)
 **
-**  Sets the sink for equation row i (the control volume of node i+1) from the
-**  Darcy demand NodeLoss[i], limited to what that control volume can supply in
-**  this step: its stored water, positive lateral inflow and the inflow from
-**  node i at the start of the step. grossLat keeps the lateral inflow before the
-**  loss; clis holds the sink passed to the solver until ReconcileChannelLoss.
+**  Sets the sink for equation row i (node i+1) from the Darcy demand
+**  NodeLoss[i], limited to what that row can supply in this step as the
+**  equations see it: the storage released if node i+1 empties (diagonal mass
+**  term Y2), positive lateral inflow, and the row's share of the inflow from
+**  node i at the start of the step (half of Q_i; central flux). grossLat keeps
+**  the lateral inflow before the loss; clis holds the sink passed to the solver
+**  until ReconcileChannelLoss.
 **
 *****************************************************************************/
 void tKinemat::ApplyChannelLossDemand(int i) {
     grossLat[i] = reis[i];
-    double ctrlLen = 0.5 * ais[i] + ((i < m1) ? 0.5 * ais[i + 1] : 0.0);
-    double avail = his[i + 1] * bis[i + 1] * ctrlLen / dt;
+    double massCoef = (n == 2) ? 0.5 * Y2[0] : Y2[i];  // two-node solver uses half of Y2
+    double avail = massCoef * his[i + 1];
     if (reis[i] > 0.0)
         avail += reis[i];
     if (his[i] > 0.0)
-        avail += C[i] * pow(his[i], 5. / 3.);
+        avail += 0.5 * C[i] * pow(his[i], 5. / 3.);
     double sink = NodeLoss[i];
     if (sink > avail)
         sink = avail;
@@ -1361,12 +1374,16 @@ double tKinemat::TwoNodeResidual(double X, const double *hOld) {
 **  removed less water than the sink assumed (infeasible sink, early Newton
 **  exit, kept level or clamp). The residual is linear in the lateral term, so
 **  reducing that row's sink by the residual makes the returned levels satisfy
-**  the row; the reduced sink is the accepted loss and the only value booked
-**  (clis -> ChannelPerc, Preach, Pchannel). The accepted loss leaves the model
-**  domain, as before.
+**  the row. Rows are coupled through the consistent mass matrix and central
+**  flux, so an infeasible sink also leaves positive residuals on neighbouring
+**  rows without sink; that remainder is taken from the reach's remaining sinks
+**  in proportion, so that the booked reach total equals the water the levels
+**  removed. The reduced sink is the accepted loss and the only value booked
+**  (clis -> ChannelPerc, Preach, Pchannel). Returns the total reduction [m3/s].
+**  The accepted loss leaves the model domain, as before.
 **
 *****************************************************************************/
-void tKinemat::ReconcileChannelLoss(const double *hOld) {
+double tKinemat::ReconcileChannelLoss(const double *hOld) {
     double *F = new double[m];
     if (n == 2) {
         F[0] = TwoNodeResidual(his[1], hOld);
@@ -1375,17 +1392,33 @@ void tKinemat::ReconcileChannelLoss(const double *hOld) {
         // the one the solver used (H0), or the old level if it did not update.
         ComputeFunction(F, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
     }
-    Preach = 0.0;
+    double totalCut = 0.0, remainder = 0.0, remaining = 0.0;
     for (int r = 0; r < m; r++) {
+        double cut = 0.0;
         if (F[r] > 0.0 && clis[r] > 0.0) {
-            double cut = (F[r] < clis[r]) ? F[r] : clis[r];
+            cut = (F[r] < clis[r]) ? F[r] : clis[r];
             clis[r] -= cut;
             reis[r] += cut;
+            totalCut += cut;
         }
-        Preach += clis[r];
+        if (F[r] - cut > 0.0)
+            remainder += F[r] - cut;
+        remaining += clis[r];
     }
+    if (remainder > 0.0 && remaining > 0.0) {
+        double frac = (remainder < remaining) ? remainder / remaining : 1.0;
+        for (int r = 0; r < m; r++) {
+            double cut = frac * clis[r];
+            clis[r] -= cut;
+            reis[r] += cut;
+            totalCut += cut;
+        }
+    }
+    Preach = 0.0;
+    for (int r = 0; r < m; r++)
+        Preach += clis[r];
     delete[] F;
-    return;
+    return totalCut;
 }
 
 /*****************************************************************************
