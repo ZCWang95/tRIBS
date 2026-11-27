@@ -740,6 +740,23 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
             if (status != 0) {
                 nFailedSolves++;
                 failedResidVol += rv;
+                // Rows at dry nodes whose outflow (set by the downstream node in
+                // the central Galerkin scheme) exceeds inflow, net lateral inflow
+                // and stored water have no non-negative solution at any time
+                // step; their residual is reported separately.
+                const double fk2 = 5. / 3.;
+                for (int r = 0; r < m; r++) {
+                    if (his[r + 1] > 1.1e-6 || Feff[r] <= 0.0)
+                        continue;
+                    double qin = (r == 0) ? qit : 0.5 * C[r] * pow(his[r], fk2);
+                    double qout = (r < m1) ? 0.5 * C[r + 2] * pow(his[r + 2], fk2)
+                                           : 0.5 * C[m] * pow(his[m], fk2);
+                    double supply = qin + ((reis[r] > 0.0) ? reis[r] : 0.0) + Y2[r] * hOld[r + 1];
+                    if (qout > supply) {
+                        nDryRows++;
+                        dryResidVol += Feff[r] * dt;
+                    }
+                }
             }
         }
         delete[] hOld;
@@ -1470,14 +1487,10 @@ bool tKinemat::RowsConverged(const double *F, const double *h, const double *hSt
 **  validates the result by evaluating every equation at the returned levels,
 **  whatever exit the Newton solver took. Feff returns the per-row residual
 **  [m3/s]. Returns 0 (all rows converged) or 2 (not converged; the levels are
-**  kept and the residual is reported). Unconverged rows at dry nodes whose
-**  outflow (set by the downstream node in the central Galerkin scheme) exceeds
-**  inflow, lateral inflow and stored water have no non-negative solution at
-**  any time step; their residual is counted separately (nDryRows, dryResidVol).
+**  kept and the residual is reported by RunRoutingModel).
 **
 *****************************************************************************/
 int tKinemat::SolveReachStep(const double *hOld, double *Feff, int *check) {
-    const double fk2 = 5. / 3.;
     if (n == 2)
         SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
     else
@@ -1488,20 +1501,7 @@ int tKinemat::SolveReachStep(const double *hOld, double *Feff, int *check) {
         Feff[0] = TwoNodeResidual(his[1], hOld);
     else
         ComputeFunction(Feff, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
-    if (RowsConverged(Feff, his, hOld))
-        return 0;
-    for (int r = 0; r < m; r++) {
-        if (his[r + 1] > 1.1e-6)
-            continue;
-        double qin = (r == 0) ? qit : 0.5 * C[r] * pow(his[r], fk2);
-        double qout = (r < m1) ? 0.5 * C[r + 2] * pow(his[r + 2], fk2) : 0.5 * C[m] * pow(his[m], fk2);
-        double supply = qin + ((reis[r] > 0.0) ? reis[r] : 0.0) + Y2[r] * hOld[r + 1];
-        if (qout > supply && Feff[r] > 0.0) {
-            nDryRows++;
-            dryResidVol += Feff[r] * dt;
-        }
-    }
-    return 2;
+    return RowsConverged(Feff, his, hOld) ? 0 : 2;
 }
 
 /*****************************************************************************
