@@ -1269,9 +1269,10 @@ void tKinemat::AssignLateralInflux() {
 
         } //ASM
         else if (i == m1) {
-            if (cend == OutletNode)
-                reis[i] += reis[m];
-            reis[i] /= 2.;
+            // Half of the last link's lateral inflow belongs to this row; the
+            // basin outlet node's own lateral inflow has no downstream link and
+            // belongs to this row entirely (previously only half was added).
+            reis[i] = 0.5 * reis[i] + ((cend == OutletNode) ? reis[m] : 0.0);
 
             //ASM 2/8/2017: (Next 10 lines)
             if (percolationOption == 3) {        //ASM Green Ampt Method
