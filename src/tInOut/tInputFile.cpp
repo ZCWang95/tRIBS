@@ -18,6 +18,9 @@
 #include <cstring>
 #include <string>
 #include <cstdlib>
+#include <cerrno>
+#include <limits>
+#include <cmath>
 
 //=========================================================================
 //
@@ -140,10 +143,13 @@ int tInputFile::ReadItem( const int &datType, const char *itemCode )
 	bool found = findItem(itemCode, v);
 	if (tif_missing(found, v)) return -9999;
 	char *endp = nullptr;
+	errno = 0;
 	long x = strtol(v.c_str(), &endp, 10);
-	if (endp == v.c_str() || tif_trim(endp).size() > 0)
+	if (errno == ERANGE || endp == v.c_str() || tif_trim(endp).size() > 0)
 		tif_bad_number(itemCode, v, "integer");
-	return (int)x;
+	if (x < std::numeric_limits<int>::min() || x > std::numeric_limits<int>::max())
+		tif_bad_number(itemCode, v, "representable integer");
+	return static_cast<int>(x);
 }
 
 long tInputFile::ReadItem( const long &datType, const char *itemCode )
@@ -152,8 +158,9 @@ long tInputFile::ReadItem( const long &datType, const char *itemCode )
 	bool found = findItem(itemCode, v);
 	if (tif_missing(found, v)) return -9999;
 	char *endp = nullptr;
+	errno = 0;
 	long x = strtol(v.c_str(), &endp, 10);
-	if (endp == v.c_str() || tif_trim(endp).size() > 0)
+	if (errno == ERANGE || endp == v.c_str() || tif_trim(endp).size() > 0)
 		tif_bad_number(itemCode, v, "integer");
 	return x;
 }
@@ -164,9 +171,10 @@ double tInputFile::ReadItem( const double &datType, const char *itemCode )
 	bool found = findItem(itemCode, v);
 	if (tif_missing(found, v)) return -999999.;
 	char *endp = nullptr;
+	errno = 0;
 	double x = strtod(v.c_str(), &endp);
-	if (endp == v.c_str() || tif_trim(endp).size() > 0)
-		tif_bad_number(itemCode, v, "number");
+	if (errno == ERANGE || !std::isfinite(x) || endp == v.c_str() || tif_trim(endp).size() > 0)
+		tif_bad_number(itemCode, v, "finite number");
 	return x;
 }
 

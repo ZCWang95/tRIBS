@@ -520,7 +520,7 @@ void Simulator::get_next_mrain(int mode)
 	// incrementing each time by dtRain. It is assumed that rainfall 
 	// for the next found file can be applied to ALL simulation periods 
 	// preceding the end of the interval of found rainfall input
-	if (lmr_hour < begin_hour && mode==AUTO_INPUT) { 
+	if (lmr_hour < begin_hour - tRunTimer::kTimeTol && mode==AUTO_INPUT) {
 		
 		timer->addRainTime();
 		// Unless a file is detected - go through possible list
@@ -552,7 +552,7 @@ void Simulator::get_next_mrain(int mode)
 		}
 	}
 	
-	else if (lmr_hour < begin_hour && mode==STD_INPUT) { 
+	else if (lmr_hour < begin_hour - tRunTimer::kTimeTol && mode==STD_INPUT) {
 		timer->addRainTime();
 		
 		if ( !(rainIn->Compose_In_Mrain_Name(timer)) ) { 

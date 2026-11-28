@@ -214,6 +214,17 @@ tKinemat::~tKinemat() {
     }
     OutletNode->deleteDataStack();
 
+#ifdef PARALLEL_TRIBS
+    long counts[] = {nReachSolves, nFailedSolves, nDryRows};
+    long globalCounts[3] = {};
+    MPI_Reduce(counts, globalCounts, 3, MPI_LONG, MPI_SUM, MASTER_PROC, MPI_COMM_WORLD);
+    nReachSolves = globalCounts[0];
+    nFailedSolves = globalCounts[1];
+    nDryRows = globalCounts[2];
+    solverResidVol = tParallel::sum(solverResidVol);
+    failedResidVol = tParallel::sum(failedResidVol);
+    dryResidVol = tParallel::sum(dryResidVol);
+#endif
     Cout << "Channel routing solver: " << nReachSolves << " reach solves, " << nFailedSolves
          << " not converged; net equation residual " << solverResidVol << " m3 (positive = water created), "
          << failedResidVol << " m3 in unconverged solves; positive residual " << dryResidVol << " m3 in "

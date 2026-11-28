@@ -121,6 +121,9 @@ public:
 private:
   double startHour;      	// Start hour of simulations
   double currentTime;
+  double stepOrigin = 0.0;
+  double previousStep = 0.0;
+  long long modelStep = 0, rainStep = 0, metStepIndex = 0, etStepIndex = 0;
   double endTime;
   double nextOutputTime;
   double nextSPOutputTime;

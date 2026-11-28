@@ -123,9 +123,6 @@ void tSnowPack::SetSnowVariables(tInputFile &infile) {
     //fluxes
     H = L = G = Prec = Rn = 0.0;
     Uerr = 0.0;
-    snPrec = liqPrec = 0.0;
-    snPrecm = liqPrecm = 0.0;
-    snPrecmm = liqPrecmm = 0.0;
     vapPressSmb = vapPresskSPa = 0.0;
     snSub = snEvap = liqRoute = 0.0;
     RSin = 0;
@@ -390,7 +387,6 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
     // BEGIN LOOP THROUGH NODES
     cNode = nodeIter.FirstP();
     while (nodeIter.IsActive()) {
-        double precip = 0.0;
 
         // Elapsed MET steps from the beginning, used for averaging dynamic LU grid values below over time for integ. output
         auto te = (double) timer->getElapsedMETSteps(timer->getCurrentTime());
@@ -541,28 +537,23 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
         {
 
             // Implement interception schemes for snow, refactored WR 6/21/23
+            double interceptedSnow = 0.0;
             if (Ioption && Intercept->IsThereCanopy(cNode)) { // && coeffV>0
                 callSnowIntercept(cNode, Intercept, count);
+                interceptedSnow = coeffV * cNode->getIntPrec() * ctom / timeSteph;
                 snUnload = cNode->getIntSnUnload(); //calculated in callSnowIntercept() units in cm
                 snCanWE = cNode->getIntSWE();//units in cm
             } else {
                 cNode->setNetPrecipitation(rain);
             }
 
-            precip = cNode->getNetPrecipitation(); //units in mm/hr
-            // snUnload is the canopy snow unloaded over this step [cm], a depth,
-            // while precip is a rate [mm/hr] that the mass updates below turn
-            // back into a depth via *timeSteps/3600. CJC2026
-            precip += snUnload * ctom / timeSteph; // cm/step -> mm/hr
+            packInput = SnowThroughfall::fromCanopy(rain * snowFracCalc(),
+                cNode->getNetPrecipitation(), interceptedSnow, snUnload * ctom / timeSteph);
 
             //change mass (volume) quantities to correct units (kJ, m, C, s)
             iceWE = iceWE * cmtonaught; // mm to m
             liqWE = liqWE * cmtonaught; // mm to m
             snWE = iceWE + liqWE; // mm to m
-
-            // Here precip is being set by net precipitation which is set from callSnowIntercept
-            // and represents throughfall + unloaded snow  from snow interception (so scaled by coeffV) and precipitation
-            // that falls on the no vegetated fraction of the cell (1-coeffV). refactored WR 6/21/23
 
             // BEGIN Calculate current snow depth for use in the turbulent heat flux calculations and output.
             // We don't yet know the new state of the new mass balance variables so we will project what they will be
@@ -571,8 +562,8 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
             // Calculate Incoming Mass (temporary variables)
             // precip is a rate in mm/hr, so scale by the timestep (hr) to get
             // the depth arriving this step, then convert mm to m (0.001). CJC2026
-            double newSnowM = (precip * snowFracCalc()) * timeSteph * 0.001;
-            double newRainM = (precip * (1.0 - snowFracCalc())) * timeSteph * 0.001;
+            double newSnowM = packInput.solid * timeSteph * 0.001;
+            double newRainM = packInput.liquid * timeSteph * 0.001;
 
             // Calculate projected Mass States
             // Approximation of what the pack will look like after this timestep.
@@ -640,11 +631,11 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
                 // evaporate liquid from ripe pack snWE +=
                 // note evaporation/sublimation flux can be negative or positive, with latter representing condensation/deposition
                 if (snTempC == 0.0) {
-                    updateRipeSnowPack(precip);
+                    updateRipeSnowPack();
                 }
                     //sublimate solid from frozen pack
                 else {
-                    updateSolidSnowPack(precip);
+                    updateSolidSnowPack();
                 }
 
                 snWE = iceWE + liqWE; // unit in meters here
@@ -702,18 +693,18 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
                 // albResetThresh is a depth (mm) but precip is a rate (mm/hr),
                 // so scale by the timestep (hr) to compare fresh-snow depth this
                 // step against the threshold. CJC2026
-                if (precip * snowFracCalc() * timeSteph > albResetThresh) {
+                if (packInput.solid * timeSteph > albResetThresh) {
                     crustAge = 0.0;
                 }
 
                 //snowMB
                 //ripe pack -- evaporate water
                 if (snTempC == 0.0) {
-                    updateRipeSnowPack(precip);
+                    updateRipeSnowPack();
                 }
                     //sublimate solid from frozen pack
                 else {
-                    updateSolidSnowPack(precip);
+                    updateSolidSnowPack();
                 }
 
                 snWE = iceWE + liqWE;// unit in meters here
@@ -996,7 +987,8 @@ void tSnowPack::callSnowIntercept(tCNode *node, tIntercept *interceptModel, int 
         // fraction passes through as throughfall (previously rain falling on a
         // snow-laden canopy was stored as snow).
         double snowIn = precip * snowFracCalc();
-        Isnow = 0.7 * (Imax - Iold) * (1 - exp(-(snowIn * timeSteph) / Imax));
+        Isnow = Imax > Iold && Imax > 0.0
+            ? 0.7 * (Imax - Iold) * (-expm1(-snowIn * timeSteph / Imax)) : 0.0;
         I = Iold + Isnow;
 
         //precip minus intercepted snow (i.e. throughfall), kept as a rate (mm/hr)
@@ -1068,12 +1060,11 @@ void tSnowPack::callSnowIntercept(tCNode *node, tIntercept *interceptModel, int 
 **
 ****************************************************************************/
 
-void tSnowPack::updateRipeSnowPack(double precip) {
+void tSnowPack::updateRipeSnowPack() {
     //liq WE update
     snEvap = latentHFCalc(resFactCalc()) * timeSteps /
              (rholiqkg * latVapkJ); // units should be in meters
-    liqWE += cmtonaught * ((mtoc * precip) * (1 - snowFracCalc())) * timeSteps /
-             3600; // Removed snUnload term CJC2020
+    liqWE += 0.001 * packInput.liquid * timeSteph;
 
     if (liqWE + snEvap <= 0) {
         // Demand exceeds available liquid: actual evaporation is the whole
@@ -1085,21 +1076,20 @@ void tSnowPack::updateRipeSnowPack(double precip) {
     }
 
     //solid WE update
-    iceWE += cmtonaught * (mtoc * (precip * snowFracCalc())) * timeSteps / 3600;
+    iceWE += 0.001 * packInput.solid * timeSteph;
     snSub = 0.0; // No sublimation occurs CJC2020
 }
 
-void tSnowPack::updateSolidSnowPack(double precip) {
+void tSnowPack::updateSolidSnowPack() {
     //liq WE update
-    liqWE += cmtonaught * (mtoc * (precip * (1 - snowFracCalc()))) * timeSteps /
-             3600; // Removed snUnload term CJC2020
+    liqWE += 0.001 * packInput.liquid * timeSteph;
     snEvap = 0.0; // No evaporation occurs CJC2020
 
 
     //ice WE update
     snSub = latentHFCalc(resFactCalc()) * timeSteps /
             (rholiqkg * latSubkJ);// units should be in meters
-    iceWE += cmtonaught * (mtoc * (precip * snowFracCalc())) * timeSteps / 3600;
+    iceWE += 0.001 * packInput.solid * timeSteph;
 
     if (iceWE + snSub <= 0) {
         // Demand exceeds available ice: actual sublimation is the whole
@@ -1590,15 +1580,8 @@ double tSnowPack::snowFracCalc() {
 
 double tSnowPack::precipitationHFCalc() {
     double phf = 0;
-    double frac;
-
-    //  frac = snowFracCalc();
-    // snUnload is the canopy snow unloaded over this step [cm], a depth, while
-    // rain is a rate [mm/hr] and the /3600 below treats the sum as a per-hour
-    // depth, so the unloaded snow has to be expressed as a rate as well. CJC2026
-    double unloadRate = ctom * snUnload / timeSteph; // cm/step to mm/hr
-    snPrec = (snowFracCalc() * (rain + unloadRate)) * mtoc; //convert from mm to cm
-    liqPrec = ((1 - snowFracCalc()) * (rain + unloadRate)) * mtoc; //convert from mm to cm
+    const double snPrec = packInput.solid * mtoc;
+    const double liqPrec = packInput.liquid * mtoc;
 
     if (airTemp > 0) {
         // snPrec term is zero (ice assumed to be at 0C on arrival)

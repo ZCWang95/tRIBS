@@ -2398,6 +2398,7 @@ void tHydroModel::UnSaturatedZone(double dt)
   } // End of long while node loop
 
 #ifdef PARALLEL_TRIBS
+  if (RunOnoption) tGraph::syncRunonDonors();
   // Send Qstrm, NwtOld, and NfOld to upstream reach outlet nodes
   tGraph::sendOverlap();
   // Receive as Qstrm, NwtOld, and NfOld from downstream reach head nodes

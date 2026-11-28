@@ -63,6 +63,7 @@ const int DOWNSTREAM  = 3000;
 const int UPSTREAM    = 4000;
 const int OVERLAP     = 5000;
 const int RUNON       = 6000;
+const int RUNON_RETURN = 19; // completed run-on donor depth
 const int QPIN        = 7000;
 const int GROUNDWATER = 9000;
 const int NWT         = 10000;
@@ -1319,8 +1320,8 @@ void tGraph::calculateRunFlux() {
 
     int hpart = getPartition(chead->getReach());
     int opart = getPartition(coutlet->getReach());
-    // Outlet is local
-    if (hpart != localPart && opart == localPart) {    
+    // Keep both the owner and the receiving ghost for the return exchange.
+    if (hpart != opart && (hpart == localPart || opart == localPart)) {
       cnext = chead;
       crflux = chead;
       while (cnext != coutlet) {
@@ -1930,30 +1931,13 @@ void tGraph::receiveInitial() {
 
 void tGraph::sendRunFlux(tCNode* cn) {
 #ifdef PARALLEL_TRIBS
-  int dsizeN = 2;
-  int d;
-  double* ndata = new double[dsizeN];
-
-  // Get list of downstream reaches
-  std::vector<int> dreach = conn[cn->getReach()].getDownstream();
-
-  // For each on another processor, send data
-  for (int i = 0; i < dreach.size(); i++) {
-
-    // Send from last reach
-    if ( !inLocalPartition(dreach[i])) {
-
-      int to_proc = reach2partition[ dreach[i] ]; // To processor
-
-       d = 0;
-       ndata[d++] = cn->getSrf();
-       ndata[d++] = cn->getVArea();
-       tParallel::send(to_proc, RUNON+cn->getReach(), ndata, dsizeN);
-
-   }
- }
-
-  delete [] ndata;
+  for (int reach : conn[cn->getReach()].getDownstream()) {
+    if (!inLocalPartition(reach)) {
+      // tParallel owns the buffer until this nonblocking send completes.
+      double* data = new double[2]{cn->getSrf(), cn->getVArea()};
+      tParallel::send(reach2partition[reach], RUNON + cn->getReach(), data, 2);
+    }
+  }
 #endif
 }
 
@@ -1991,6 +1975,29 @@ void tGraph::receiveRunFlux(tCNode* cn) {
   }
   delete [] ndata;
   tParallel::freeBuffers();// WR debug: put this at end of each receive call, it checks to see which previously assinged pointer  arrays can be safely deleted
+#endif
+}
+
+// Return the post-infiltration surface runoff from the receiver's ghost
+// to the donor's owning rank before surface routing uses it. Post all sends
+// before receiving. Both sides traverse reaches in the same order.
+void tGraph::syncRunonDonors() {
+#ifdef PARALLEL_TRIBS
+  for (tCNode* donor : nodeAboveOutlet) {
+    if (donor && !inLocalPartition(donor->getReach())) {
+      double* value = new double[1]{donor->getSrf()};
+      tParallel::send(getPartition(donor->getReach()), RUNON_RETURN, value, 1);
+    }
+  }
+  for (tCNode* donor : nodeAboveOutlet) {
+    if (donor && inLocalPartition(donor->getReach())) {
+      double value;
+      int downstream = donor->getDownstrmNbr()->getReach();
+      tParallel::receive(getPartition(downstream), RUNON_RETURN, &value, 1);
+      donor->setsrf(value);
+    }
+  }
+  tParallel::freeBuffers();
 #endif
 }
 

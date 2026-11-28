@@ -64,6 +64,7 @@
 
 #include "src/Headers/Inclusions.h"
 #include "src/tHydro/tEvapoTrans.h"
+#include "src/tHydro/tSnowThroughfall.h"
 
 //=========================================================================
 //
@@ -103,8 +104,8 @@ public:
   //physical routines
   void computeSub();
   void computeUnload();
-  void updateRipeSnowPack(double);
-  void updateSolidSnowPack(double);
+  void updateRipeSnowPack();
+  void updateSolidSnowPack();
 
   //EB functions
 
@@ -177,9 +178,7 @@ protected:
   double dUint; // timestep energy change [kJ/m^2]
   double RLin, RLout, RSin; // radiative energy fluxes [kJ/(m^2 s)]
   double Uerr; // timestep energy residual [kJ/m^2]
-  double snPrec, liqPrec; //cm
-  double snPrecm, liqPrecm; //m
-  double snPrecmm, liqPrecmm; //mm  
+  SnowThroughfall packInput{};
   double snUnload, snCanWE; //cm
   double vapPressSmb, vapPresskSPa; //vapor pressure (mb and Pa)
 

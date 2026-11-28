@@ -120,7 +120,7 @@ void tRunTimer::InitializeTimer( tInputFile &infile )
 	
 	currentTime = 0; 
 	for (int i=0; i<(int)endTime; i++)
-		Advance( 1.0 );
+		correctCalendarTime(i + 1.0, 1.0, &minute, &hour, &day, &month, &year);
 	
 	Cout<<"\n\nEnd TIME: \tYEAR"<<"\tMONTH"<<"\tDAY"
 	    <<"\tHOUR"<<"\tMINUTE"<<endl;
@@ -151,7 +151,7 @@ void tRunTimer::InitializeTimer( tInputFile &infile )
 		cout<<"Exiting program..."<<endl;
 		exit(2);}
 	
-	else if ( (dtRain < 1) && (fmod(1.0, dtRain) != 0) ) {
+	else if ( (dtRain < 1) && !isMultiple(1.0, dtRain) ) {
 		cout<<"\nError: Rainfall time increment less than 1 hour "
 		//<<"must correspond to one of its multiples, e.g. 0.25, 0.5, etc."<<endl;
 		<<"must correspond to one of its divisors, e.g. 0.25, 0.5, etc."<<endl; // SKYnGM2008LU
@@ -205,6 +205,8 @@ void tRunTimer::InitializeTimer( tInputFile &infile )
 	
 	startHour = help;
 	currentTime = help;
+	previousStep = 0.0;
+	rainStep = metStepIndex = etStepIndex = 0;
 	RainTime = currentTime;
 	// Advance Rain Time
 	addRainTime(); 
@@ -237,7 +239,7 @@ void tRunTimer::addRainTime()
 {
 	double minutet;  //Local minute as double
 	
-	RainTime += dtRain; 
+	RainTime = startHour + (++rainStep) * dtRain;
 	correctCalendarTime(RainTime, dtRain, &minuteRn, 
 						&hourRn, &dayRn, &monthRn, &yearRn);
 	return;
@@ -253,9 +255,9 @@ void tRunTimer::addRainTime()
 void tRunTimer::addMetTime(int flag)
 {
 	if (flag == 1)
-		MetTime += metstep; 
+		MetTime = tstep + (++metStepIndex) * metstep;
 	if (flag == 2)
-		EtITime += etistep;
+		EtITime = tstep + (++etStepIndex) * etistep;
 	return;
 }
 
@@ -294,6 +296,7 @@ void tRunTimer::Start( double start, double end )
 {
 	assert( end > start );
 	currentTime = start;
+	previousStep = 0.0;
 	endTime = end;
 }
 
@@ -307,7 +310,12 @@ void tRunTimer::Start( double start, double end )
 *****************************************************************************/
 int tRunTimer::Advance( double dt ) 
 {     
-	currentTime += dt;
+	if (dt != previousStep || modelStep == 0) {
+		stepOrigin = currentTime;
+		modelStep = 0;
+		previousStep = dt;
+	}
+	currentTime = stepOrigin + (++modelStep) * dt;
 	correctCalendarTime(currentTime, dt, &minute, &hour, &day, &month, &year);
 	return( currentTime < endTime - kTimeTol );
 }

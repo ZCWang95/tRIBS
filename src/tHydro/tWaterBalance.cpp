@@ -16,6 +16,9 @@
 
 #include "src/tHydro/tWaterBalance.h"
 #include "src/Headers/globalIO.h"
+#ifdef PARALLEL_TRIBS
+#include "src/tParallel/tParallel.h"
+#endif
 
 //=========================================================================
 //
@@ -354,8 +357,17 @@ void tWaterBalance::BasinStorage( double time )
 	BasinStorages[5] += BasinRunoff;
 	
 	if(fabs(time - unsStep/60.0) < 1.0e-6){
-		cout<<"\n\tInitial Estimates";
-		this->Print(BasinStorages);
+#ifdef PARALLEL_TRIBS
+        double* totals = tParallel::sum(BasinStorages, 6);
+        if (tParallel::isMaster()) {
+            cout << "\n\tInitial Estimates";
+            Print(totals);
+        }
+        delete[] totals;
+#else
+        cout << "\n\tInitial Estimates";
+        Print(BasinStorages);
+#endif
 	}
 	return;
 }
