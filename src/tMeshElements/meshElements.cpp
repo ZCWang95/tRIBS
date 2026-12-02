@@ -516,9 +516,25 @@ double tNode::ComputeVoronoiArea()
 			vcI.Prev();
 		}
 	}
+	// A non-positive Voronoi area for an interior or stream node means the polygon
+	// collapsed during the loop-cutting above. This happens when the TIN is not
+	// Delaunay around the node (e.g. a constrained triangulation whose breaklines
+	// were not allowed to split). Continuing would make varea_rcp infinite and turn
+	// the node's unsaturated-zone state and lateral fluxes into NaN, which then
+	// propagates downslope and silently corrupts basin outputs. Stop instead.
+	if( (( boundary == 0 ) || ( boundary == 3 )) && !( area > 0.0 ) )
+	{
+		cerr.precision(12);
+		cerr << "\nError: node " << id << " at (" << x << ", " << y
+		     << "), boundary code " << boundary << ", has Voronoi area " << area
+		     << ".\nThe mesh is probably not Delaunay around this node (check"
+		     << " constrained/breakline edges). Fix the mesh; exiting." << endl;
+		exit(2);
+	}
+
 	varea = area;
 	varea_rcp = 1.0/varea;
-	
+
 	return area;
 }
 
