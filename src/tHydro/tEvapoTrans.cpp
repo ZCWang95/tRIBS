@@ -2854,7 +2854,7 @@ void tEvapoTrans::betaFunc(tCNode* cNode)
 	else
 		beta = ratio;
 
-    if(Th<=soilzone_cutoff)
+    if(Th<=soilzone_cutoff*(1.0+1.0E-9)) // tolerance: dried-out nodes sit on the cutoff to round-off
         beta = 0.0;
 
 	betaS = beta;
@@ -2916,7 +2916,7 @@ void tEvapoTrans::betaFuncT(tCNode* cNode)
     else
 		beta = 1.0;
 
-    if(Th<=rootzone_cutoff)
+    if(Th<=rootzone_cutoff*(1.0+1.0E-9))
         beta = 0.0;
 
 	betaT = beta;
