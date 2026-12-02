@@ -2494,22 +2494,39 @@ void tKinemat::readRestart(istream &rStr) {
 ***************************************************************************/
 
 void tKinemat::readRestartGlobal(istream &rStr, int totalOutlets) {
-    // Build nodeID → outlet index map for fast lookup
-    unordered_map<int, int> outletIdxMap;
+    // Records are in reach order, and the node ID does not identify a reach: reaches that
+    // meet at a confluence share their outlet node. In parallel every rank writes the whole
+    // reach list, with exact zeros for reaches it does not own, so the file holds one block
+    // per writing rank. Match by position within a block and keep the owner's value.
+    const int nReach = NodesLstO.getSize();
+    if (nReach == 0 || totalOutlets % nReach != 0) {
+        cerr << "ERROR: Restart file has " << totalOutlets << " outlet records; expected a multiple of "
+             << nReach << " reaches." << endl;
+        exit(1);
+    }
+    vector<int> outletID(nReach);
     tPtrListIter<tCNode> outletIter(NodesLstO);
-    tCNode* on;
     int i = 0;
-    for (on = outletIter.FirstP(); !outletIter.AtEnd(); on = outletIter.NextP(), i++)
-        outletIdxMap[on->getID()] = i;
-
+    for (tCNode *on = outletIter.FirstP(); !outletIter.AtEnd(); on = outletIter.NextP(), i++)
+        outletID[i] = on->getID();
     for (int k = 0; k < totalOutlets; k++) {
         int64_t nodeID;
         double hlev;
         BinaryRead(rStr, nodeID);
         BinaryRead(rStr, hlev);
-        auto it = outletIdxMap.find(static_cast<int>(nodeID));
-        if (it != outletIdxMap.end())
-            OutletHlev[it->second] = hlev;
+        if (static_cast<int>(nodeID) != outletID[k % nReach]) {
+            cerr << "ERROR: Restart outlet record " << k << " is node " << nodeID
+                 << "; this mesh has node " << outletID[k % nReach] << " at that reach." << endl;
+            exit(1);
+        }
+#ifdef GRAPH_TRIBS
+        // Keep other ranks' reaches at zero: they are never updated here, and a stale copy
+        // would be written to the next restart file.
+        if (!tGraph::inLocalPartition(k % nReach))
+            continue;
+#endif
+        if (hlev != 0.0)
+            OutletHlev[k % nReach] = hlev;
     }
 }
 

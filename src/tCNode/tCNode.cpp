@@ -1238,6 +1238,8 @@ int tCNode::polyCentroid(double x[], double y[], int n,
 **
 ***************************************************************************/
 
+int tCNode::restartStepOffset = 0;
+
 void tCNode::writeRestart(ostream& rStr) const
 {
   int64_t nodeID = static_cast<int64_t>(getID());
@@ -1378,7 +1380,7 @@ void tCNode::readRestartBody(istream& rStr)
   BinaryRead(rStr, size);
   for (int i = 0; i < size; i++) {
     BinaryRead(rStr, timeInd);
-    TimeInd->insertAtBack(timeInd);
+    TimeInd->insertAtBack(timeInd - restartStepOffset);
   }
   BinaryRead(rStr, size);
   double qeff;

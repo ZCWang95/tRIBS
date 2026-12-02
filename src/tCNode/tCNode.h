@@ -632,6 +632,9 @@ public:
   void   deleteVertArrays();   
   void   allocVertArrays(int); 
   void   writeRestart(ostream&) const;
+  // Routing-queue step numbers are absolute in the run that wrote the file;
+  // subtracted on read so they count from the resumed clock.
+  static int restartStepOffset;
   void   readRestart(istream&);
   void   readRestartBody(istream&);
   static void skipRestartBody(istream&);
