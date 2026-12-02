@@ -31,6 +31,9 @@ tWaterBalance::tWaterBalance()
 {
 	gridPtr = 0;
 	simCtrl = 0;
+	BasinStorages = 0;
+	wbOpt = 0;
+	wbFile = 0;
 }
 
 tWaterBalance::tWaterBalance(SimulationControl *simCtrPtr,tMesh<tCNode> *gridRef,
@@ -43,6 +46,7 @@ tWaterBalance::tWaterBalance(SimulationControl *simCtrPtr,tMesh<tCNode> *gridRef
 
 tWaterBalance::~tWaterBalance()
 {
+	if (wbFile) fclose(wbFile);
 	DeleteWaterBalance();
 	Cout<<"tWaterBalance Object has been destroyed..."<<endl;
 }
@@ -62,6 +66,47 @@ void tWaterBalance::SetWaterBalance(tInputFile &infile)
 	double dtRain = 0.0;
 	dtRain = infile.ReadItem(dtRain, "RAININTRVL"); // hours
 	etiStep = (dtRain >= metStep/60.0) ? metStep/60.0 : dtRain;
+
+	// Optional basin water-balance check. Absent = off (original output).
+	//   WBCHECK          0 off, 1 compute the basin budget every model step
+	//   WBCHECKINTERVAL  hours between rows of <OUTFILENAME>_wb.csv; a whole number of
+	//                    ET/interception steps (default: one ET step)
+	//   WBTOL            alarm when |residual| of a row exceeds this, mm of basin depth (default 0.01)
+	wbOpt = 0; wbInterval = etiStep; wbTol = 0.01;
+	if (infile.IsItemIn("WBCHECK")) wbOpt = infile.ReadItem(wbOpt, "WBCHECK");
+	if (wbOpt != 0 && wbOpt != 1) {
+		cerr << "\nError: WBCHECK must be 0 or 1." << endl;
+		exit(2);
+	}
+	if (infile.IsItemIn("WBCHECKINTERVAL")) wbInterval = infile.ReadItem(wbInterval, "WBCHECKINTERVAL");
+	if (infile.IsItemIn("WBTOL")) wbTol = infile.ReadItem(wbTol, "WBTOL");
+	// Interception fills the canopy with a whole ET step's rain at the start of
+	// that step while precipitation is counted every model step, so the budget
+	// closes only over whole ET steps.
+	{
+		double k = wbInterval/etiStep;
+		if (!(wbInterval > 0.0) || fabs(k - floor(k + 0.5)) > 1.0e-6 || !(wbTol > 0.0)) {
+			cerr << "\nError: WBCHECKINTERVAL must be a positive multiple of the ET step ("
+			     << etiStep << " h) and WBTOL must be > 0." << endl;
+			exit(2);
+		}
+	}
+	for (int i = 0; i < WB_NF; i++) wbFlux[i] = 0.0;
+	for (int i = 0; i < WB_NS; i++) wbS0[i] = 0.0;
+	wbHaveS0 = false;
+	wbSteps = wbRows = wbAlarms = wbStepsAtReport = 0;
+	wbLastTime = 0.0;
+	wbCumRes = wbMaxAbs = wbMaxTime = wbCumP = wbMaxSnow = wbMaxCum = 0.0;
+	wbSnowRows = 0;
+	wbFile = 0;
+	wbName[0] = '\0';
+	if (wbOpt) {
+		char base[kName];
+		infile.ReadItem(base, "OUTFILENAME");
+		snprintf(wbName, sizeof(wbName), "%s_wb.csv", base);
+		Cout << "Basin water-balance check on: " << wbName << ", every "
+		     << wbInterval << " h, alarm above " << wbTol << " mm" << endl;
+	}
 
 	return;
 }
@@ -370,6 +415,184 @@ void tWaterBalance::BasinStorage( double time )
 #endif
 	}
 	return;
+}
+
+/***************************************************************************
+**
+** Basin water-balance check (WBCHECK = 1)
+**
+** Every model step, after all processes, this adds the step's fluxes over the
+** local nodes. At each report time it takes a storage snapshot and writes
+**
+**   residual = P - ET - SUB - SRF + LATU + LATG - (S - S_prev)
+**
+** in mm of basin depth (volume / total Voronoi area) to <OUTFILENAME>_wb.csv,
+** and warns when |residual| > WBTOL. Rows end with the model step that runs
+** an ET/interception step (End_hr), so each holds whole ET steps: interception
+** and snow update their stores for the coming ET step all at once there. The
+** first model step only sets the starting storage.
+**
+**   P     rain + snow reaching the node (getRain, mm/h)
+**   ET    evapotranspiration incl. wet-canopy evaporation (getEvapoTrans, mm/h)
+**   SUB   snowpack sublimation + evaporation + canopy-snow sublimation, taken
+**         on ET/interception steps (getSnSub, getSnEvap, getIntSub; cm, <0 = loss)
+**   SRF   surface runoff generated this step (getSrf, mm per step); leaves the
+**         hillslope for the channel, so this checks the land part only
+**   LATU  net unsaturated lateral flow into the local nodes (Qpin - Qpout);
+**         sums to the flow lost across the domain boundary
+**   LATG  net saturated lateral flow (GwaterChng) on groundwater steps
+**   S     soil column Mu + theta_s (Db - Nwt), slope-normal, / cos(slope);
+**         canopy liquid; ground and canopy snow; deferred GW volume (gwCarry)
+**
+** Canopy liquid storage (CanStorage) refers to the vegetated fraction, so the
+** residual uses it weighted by that fraction; the unweighted change is also
+** written. Rows with snow (Snow = 1) are written but not alarmed; see
+** ReportInterval. In MPI each rank sums its own nodes and the
+** master reduces at report times, so the cost is one node loop per step and
+** one reduction per row.
+**
+***************************************************************************/
+void tWaterBalance::StorageSnapshot(double *s)
+{
+	for (int i = 0; i < WB_NS; i++) s[i] = 0.0;
+	tMeshListIter<tCNode> nodeIter(gridPtr->getNodeList());
+	for (tCNode *cn = nodeIter.FirstP(); nodeIter.IsActive(); cn = nodeIter.NextP()) {
+		double A = cn->getVArea()/1000.0;            // mm * m2 -> m3
+		double sl = cn->getFlowEdg()->getSlope();
+		double cs = (sl > 0.0) ? 1.0/sqrt(1.0 + sl*sl) : 1.0;
+		double soil = cn->getMuNew() + cn->getThetaS()*(cn->getBedrockDepth() - cn->getNwtNew());
+		s[WB_SOIL]    += soil*A/cs;
+		s[WB_CAN]     += cn->getCanStorage()*A;
+		s[WB_CANVF]   += cn->getCanStorage()*cn->getVegFraction()*A;
+		s[WB_SNOW]    += (cn->getLiqWE() + cn->getIceWE())*10.0*A;  // cm -> mm
+		s[WB_INTSNOW] += cn->getIntSWE()*10.0*A;
+		s[WB_GWCARRY] += cn->getGwCarry()/1000.0;    // mm * m2 -> m3
+		s[WB_AREA]    += cn->getVArea();
+	}
+}
+
+void tWaterBalance::CheckStep(double time, double dt, bool etiNow, bool gwNow, double gwStep)
+{
+	if (!wbOpt) return;
+
+	if (!wbHaveS0) {
+		// Baseline: state after the first step. Fluxes count from the next step.
+		double s[WB_NS];
+		StorageSnapshot(s);
+#ifdef PARALLEL_TRIBS
+		double *g = tParallel::sum(s, WB_NS);
+		for (int i = 0; i < WB_NS; i++) wbS0[i] = g[i];
+		delete [] g;
+#else
+		for (int i = 0; i < WB_NS; i++) wbS0[i] = s[i];
+#endif
+		wbHaveS0 = true;
+#ifdef PARALLEL_TRIBS
+		if (tParallel::isMaster())
+#endif
+		{
+			wbFile = fopen(wbName, "w");
+			if (!wbFile) {
+				cerr << "\nError: cannot open " << wbName << endl;
+				exit(2);
+			}
+			fprintf(wbFile, "End_hr,P_mm,ET_mm,Sub_mm,Srf_mm,LatUnsat_mm,LatGW_mm,"
+			        "dSoil_mm,dCanopy_mm,dCanopyVegFrac_mm,dSnow_mm,dCanopySnow_mm,dGWCarry_mm,"
+			        "Residual_mm,CumResidual_mm,CumP_mm,Snow\n");
+		}
+		return;
+	}
+
+	tMeshListIter<tCNode> nodeIter(gridPtr->getNodeList());
+	for (tCNode *cn = nodeIter.FirstP(); nodeIter.IsActive(); cn = nodeIter.NextP()) {
+		double A = cn->getVArea()/1000.0;
+		wbFlux[WB_P]    += cn->getRain()*dt*A;
+		wbFlux[WB_ET]   += cn->getEvapoTrans()*dt*A;
+		wbFlux[WB_SRF]  += cn->getSrf()*A;
+		wbFlux[WB_LATU] += (cn->getQpin() - cn->getQpout())*1.0E-9*dt;   // mm3/h -> m3
+		if (etiNow)
+			wbFlux[WB_SUB] -= (cn->getSnSub() + cn->getSnEvap() + cn->getIntSub())*10.0*A;
+		if (gwNow)
+			wbFlux[WB_LATG] += cn->getGwaterChng()*1.0E-9*gwStep;
+	}
+	wbSteps++;
+	wbLastTime = time;
+
+	// A row ends with the ET/interception step at a multiple of the interval.
+	double k = time/wbInterval;
+	if (fabs(k - floor(k + 0.5)) > 1.0e-6) return;
+	ReportInterval(time);
+}
+
+void tWaterBalance::ReportInterval(double time)
+{
+	double v[WB_NF + WB_NS];
+	for (int i = 0; i < WB_NF; i++) v[i] = wbFlux[i];
+	StorageSnapshot(v + WB_NF);
+	for (int i = 0; i < WB_NF; i++) wbFlux[i] = 0.0;
+	wbStepsAtReport = wbSteps;
+#ifdef PARALLEL_TRIBS
+	double *g = tParallel::sum(v, WB_NF + WB_NS);
+	for (int i = 0; i < WB_NF + WB_NS; i++) v[i] = g[i];
+	delete [] g;
+	if (!tParallel::isMaster()) return;
+#endif
+	double *f = v, *s = v + WB_NF;
+	double toMM = (s[WB_AREA] > 0.0) ? 1000.0/s[WB_AREA] : 0.0;   // m3 -> mm of basin depth
+	double d[WB_NS];
+	for (int i = 0; i < WB_NS; i++) d[i] = s[i] - wbS0[i];
+	double dS = d[WB_SOIL] + d[WB_CANVF] + d[WB_SNOW] + d[WB_INTSNOW] + d[WB_GWCARRY];
+	// Snow rows: the snow model moves water between its stores and the soil
+	// across ET steps (canopy snow drops by more than ground snow gains plus
+	// sublimation and the rest returns later), so a single row there need not
+	// close although the totals do. Those rows are reported, not alarmed.
+	bool snowRow = fabs(d[WB_SNOW]) + fabs(d[WB_INTSNOW]) + fabs(f[WB_SUB]) > 0.0
+	               || s[WB_SNOW] > 0.0 || s[WB_INTSNOW] > 0.0;
+	double res = (f[WB_P] - f[WB_ET] - f[WB_SUB] - f[WB_SRF] + f[WB_LATU] + f[WB_LATG] - dS)*toMM;
+	wbCumRes += res;
+	wbCumP += f[WB_P]*toMM;
+	wbRows++;
+	if (snowRow) {
+		wbSnowRows++;
+		if (fabs(res) > wbMaxSnow) wbMaxSnow = fabs(res);
+	}
+	else if (fabs(res) > wbMaxAbs) { wbMaxAbs = fabs(res); wbMaxTime = time; }
+	if (fabs(wbCumRes) > wbMaxCum) wbMaxCum = fabs(wbCumRes);
+	if (!snowRow && fabs(res) > wbTol) {
+		if (wbAlarms < 20)
+			cerr << "\nWARNING: basin water-balance residual " << res << " mm at hour "
+			     << time << " exceeds WBTOL " << wbTol << " mm (see " << wbName << ")" << endl;
+		else if (wbAlarms == 20)
+			cerr << "\nWARNING: further water-balance alarms are counted, not printed." << endl;
+		wbAlarms++;
+	}
+	if (wbFile)
+		fprintf(wbFile, "%.6f,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g,%d\n",
+		        time, f[WB_P]*toMM, f[WB_ET]*toMM, f[WB_SUB]*toMM, f[WB_SRF]*toMM,
+		        f[WB_LATU]*toMM, f[WB_LATG]*toMM, d[WB_SOIL]*toMM, d[WB_CAN]*toMM,
+		        d[WB_CANVF]*toMM, d[WB_SNOW]*toMM, d[WB_INTSNOW]*toMM, d[WB_GWCARRY]*toMM,
+		        res, wbCumRes, wbCumP, snowRow ? 1 : 0);
+	for (int i = 0; i < WB_NS; i++) wbS0[i] = s[i];
+}
+
+void tWaterBalance::FinishCheck()
+{
+	if (!wbOpt || !wbHaveS0) return;
+	// Report any steps after the last full interval (same on every rank).
+	if (wbSteps > wbStepsAtReport) ReportInterval(wbLastTime);
+#ifdef PARALLEL_TRIBS
+	if (!tParallel::isMaster()) return;
+#endif
+	if (wbFile) { fclose(wbFile); wbFile = 0; }
+	cout << "\n-----------------------------------"
+	     << "\n Basin water-balance check (" << wbName << ")"
+	     << "\n Rows: " << wbRows << ", steps: " << wbSteps
+	     << "\n Cumulative residual: " << wbCumRes << " mm on " << wbCumP << " mm of precipitation"
+	     << "\n Largest |cumulative residual| during the run: " << wbMaxCum << " mm"
+	     << "\n Snow-free rows: largest residual " << wbMaxAbs << " mm at hour " << wbMaxTime
+	     << "; " << wbAlarms << " above WBTOL (" << wbTol << " mm)"
+	     << "\n Rows with snow (not alarmed): " << wbSnowRows << ", largest residual " << wbMaxSnow << " mm"
+	     << "\n-----------------------------------\n" << endl;
 }
 
 //=========================================================================

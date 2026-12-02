@@ -263,6 +263,7 @@ void Simulator::simulation_loop(tHydroModel *Moisture, tKinemat *Flow,
           nextRestartDump += restartIntrvl;
       }
 	}
+	Balance->FinishCheck();
 	return;
 }
 
@@ -487,12 +488,18 @@ void Simulator::OutputSimulatedVars(tKinemat *Flow)
 *****************************************************************************/
 void Simulator::UpdateWaterBalance(tWaterBalance *Balance)
 { 
-	Balance->UnSaturatedBalance();
-	if (!GW_label)
-		Balance->SaturatedBalance();
-	if (tRunTimer::timeEq(timer->getCurrentTime(), met_hour))
-		Balance->CanopyBalance();
-	Balance->BasinStorage( timer->getCurrentTime() );
+	// The per-node storages set by UnSaturatedBalance, SaturatedBalance and
+	// CanopyBalance are read only by those functions, and BasinStorage only
+	// prints its totals on the first step, so skip them after that. The basin
+	// budget, when wanted, comes from the WBCHECK option below.
+	if (Balance->isFirstStep( timer->getCurrentTime() ))
+		Balance->BasinStorage( timer->getCurrentTime() );
+	if (Balance->checkOn()) {
+		double now = timer->getCurrentTime();
+		bool etiNow = tRunTimer::isMultiple(now, timer->getEtIStep());
+		bool gwNow  = simCtrl->GW_model_label && !GW_label;
+		Balance->CheckStep(now, timer->getTimeStep(), etiNow, gwNow, timer->getGWTimeStep());
+	}
 	return;
 }
 
