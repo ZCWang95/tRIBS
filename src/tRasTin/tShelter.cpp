@@ -393,131 +393,49 @@ tShelter::tShelter(SimulationControl *simCtrPtr, tMesh<tCNode> * gridPtr,
     //compute slope and aspect for polygon
     elevation = cn->getZ();
     slope = fabs(atan(cn->getFlowEdg()->getSlope()));
-    aspect = cn->getAspect();
+    // This constructor runs before tEvapoTrans::DeriveAspect(), so getAspect() is
+    // still 0 here. Use the same definition: flow edge azimuth, clockwise from north.
+    {
+      tArray<double> p0 = cn->getFlowEdg()->getOriginPtrNC()->get2DCoords();
+      tArray<double> p1 = cn->getFlowEdg()->getDestinationPtrNC()->get2DCoords();
+      aspect = atan2(p1[0]-p0[0], p1[1]-p0[1]);
+    }
 
-    //compute sv
+    // Sky view factor, Dozier and Frew (1990):
+    //   V = 1/(2 pi) int [ cosS sin^2(H) + sinS cos(az-A) (H - sinH cosH) ] daz
+    // H is measured from the zenith. The horizon is at least the node's own sloping
+    // plane. HorAngle label L (degrees) holds the horizon looking toward azimuth L+180
+    // (row index increases southward), so that azimuth is used here.
     sv = 0.0;
-    //integrate
     for (int tempInd(0); tempInd < 16; tempInd++) {
-      
+
       switch ( tempInd ) {
-	 case 0:
-	    horAngle = cn->getHorAngle0000();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 -horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 1:
-	    horAngle = cn->getHorAngle0225();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle- sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 2:
-	    horAngle = cn->getHorAngle0450();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 3:
-	    horAngle = cn->getHorAngle0675();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 -horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 4:
-	    horAngle = cn->getHorAngle0900();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 5:
-	    horAngle = cn->getHorAngle1125();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 -horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 6:
-	    horAngle = cn->getHorAngle1350();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 -horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 7:
-	    horAngle = cn->getHorAngle1575();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 8:
-	    horAngle = cn->getHorAngle1800();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 9:
-	    horAngle = cn->getHorAngle2025();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 10:
-	    horAngle = cn->getHorAngle2250();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 -horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 11:
-	    horAngle = cn->getHorAngle2475();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 12:
-	    horAngle = cn->getHorAngle2700();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 13:
-	    horAngle = cn->getHorAngle2925();
-	    sv += (cos(atan(slope))*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(atan(slope))*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 14:
-	    horAngle = cn->getHorAngle3150();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  case 15:
-	    horAngle = cn->getHorAngle3375();
-	    sv += (cos(slope)*sin(3.1416/2 - horAngle)*sin(3.1416/2 - horAngle) +
-			sin(slope)*cos(tempInd*22.5*3.1416/180 - aspect)) *
-			0.5*(3.1416/2 - horAngle - sin(2*(3.1416/2 - horAngle))) *
-			(3.1416/8);
-	    break;
-	  default:
-	    cout << "\ncheck for-loop in sheltFactorFunc()" << endl;
-      }//switch
-    }//for-loop
-    sv /= (2*3.1416);
+	case 0:  horAngle = cn->getHorAngle0000(); break;
+	case 1:  horAngle = cn->getHorAngle0225(); break;
+	case 2:  horAngle = cn->getHorAngle0450(); break;
+	case 3:  horAngle = cn->getHorAngle0675(); break;
+	case 4:  horAngle = cn->getHorAngle0900(); break;
+	case 5:  horAngle = cn->getHorAngle1125(); break;
+	case 6:  horAngle = cn->getHorAngle1350(); break;
+	case 7:  horAngle = cn->getHorAngle1575(); break;
+	case 8:  horAngle = cn->getHorAngle1800(); break;
+	case 9:  horAngle = cn->getHorAngle2025(); break;
+	case 10: horAngle = cn->getHorAngle2250(); break;
+	case 11: horAngle = cn->getHorAngle2475(); break;
+	case 12: horAngle = cn->getHorAngle2700(); break;
+	case 13: horAngle = cn->getHorAngle2925(); break;
+	case 14: horAngle = cn->getHorAngle3150(); break;
+	case 15: horAngle = cn->getHorAngle3375(); break;
+      }
+      double azim = (tempInd*22.5 + 180.0)*3.14159265358979/180.0;
+      double own = atan(-tan(slope)*cos(azim - aspect)); // angle of the node's own plane
+      double ha = (horAngle > own) ? horAngle : own;
+      double H = 0.5*3.14159265358979 - ha;
+      sv += (cos(slope)*sin(H)*sin(H) +
+	     sin(slope)*cos(azim - aspect)*(H - sin(H)*cos(H)))/16.0;
+    }
+    if (sv < 0.0) sv = 0.0;
+    if (sv > 1.0) sv = 1.0;
     cn->setSheltFact(sv);
 
   }//nodes-loop
