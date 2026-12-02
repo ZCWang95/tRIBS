@@ -27,6 +27,7 @@
 //
 //=========================================================================
 
+#include <cmath>
 #include "src/Headers/Inclusions.h"
 
 #define LAMBEPS 2.2204E-16
@@ -169,6 +170,15 @@ private:
   double cachedPowPsib{0.0};
   double cachedPowPoreInd{0.0};
   double cachedPowVal{0.0};
+  // Last pow(-Psib,PoreInd), used by both Newton(); NaN forces the first compute
+  mutable double cPsibKey{std::nan("")}, cPsibInd{0.0}, cPsibVal{0.0};
+  double PowPsib() const {
+    if (Psib != cPsibKey || PoreInd != cPsibInd) {
+      cPsibVal = pow((-Psib), PoreInd);
+      cPsibKey = Psib; cPsibInd = PoreInd;
+    }
+    return cPsibVal;
+  }
 
   double Ksat{};
   double F{};

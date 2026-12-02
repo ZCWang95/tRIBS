@@ -1357,9 +1357,16 @@ double tEvapoTrans::vaporPress()
 	double eo = 6.112;
 	double to = 273.15;
 
-	vPressC = satVaporPress()*rHumidity/100.0;
-	dewTempK = 1.0/((1.0/to) - (log(vPressC/eo)*rv/latentHeat()));
-	dewTempC = dewTempK - 273.15;
+	// Depends only on airTemp and rHumidity, so equal inputs reuse the last result
+	if (airTemp != cVpTemp || rHumidity != cVpRH) {
+		cVpPress = satVaporPress()*rHumidity/100.0;
+		dewTempK = 1.0/((1.0/to) - (log(cVpPress/eo)*rv/latentHeat()));
+		cVpDew = dewTempK - 273.15;
+		cVpTemp = airTemp;
+		cVpRH = rHumidity;
+	}
+	vPressC = cVpPress;
+	dewTempC = cVpDew;
 	rHumidityC = rHumidity;
 	dewTemp = dewTempC;
 	vPress = vPressC;

@@ -4253,7 +4253,7 @@ double tHydroModel::Newton(double dM, double Nwt)
 	double xinit, xup, Nwt_estim;
 
 	C1 = Ths-Thr;
-	C2 = C1*pow((-Psib),PoreInd)/(PoreInd-1.0);
+	C2 = C1*PowPsib()/(PoreInd-1.0);
 	C3 = C1*Psib/(PoreInd-1.0) + Psib*C1 - dM;
 	
 	if (Nwt == 0.0) {
@@ -4356,7 +4356,7 @@ double tHydroModel::Newton(double dM, double Nwt, double Nf, int flag) const
 		C1 = Ths-Thr;
 	else
 		C1 = -(Ths-Thr);
-	C2 = C1*pow((-Psib),PoreInd)/(PoreInd-1);
+	C2 = C1*PowPsib()/(PoreInd-1);
 	C3 = C2/pow((Nwt-Nf),(PoreInd-1)) - C1*Nf + dM;
 
 	xinit = Nf; //Initial guess for the function

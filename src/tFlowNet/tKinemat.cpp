@@ -1019,7 +1019,19 @@ void tKinemat::setTravelVelocityKin(double curr_discharge, double CArea) {
     else
         flowout = curr_discharge;
 
-    hillvel = kincoef * pow(flowout / CArea, flowexp);
+    double velX = flowout / CArea;
+    if (flowexp != cVelExp) {
+        cVelX.assign(cVelX.size(), std::nan(""));
+        cVelExp = flowexp;
+    }
+    std::uint64_t bits;
+    std::memcpy(&bits, &velX, sizeof bits);
+    std::size_t k = (bits * 0x9E3779B97F4A7C15ull) >> 54;
+    if (velX != cVelX[k]) {
+        cVelV[k] = pow(velX, flowexp);
+        cVelX[k] = velX;
+    }
+    hillvel = kincoef * cVelV[k];
 
     return;
 }

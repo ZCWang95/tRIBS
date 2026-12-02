@@ -25,6 +25,10 @@
 //
 //=========================================================================
 
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
 #include "src/tFlowNet/tFlowNet.h"
 #include "src/tFlowNet/tReservoir.h"
 #include "src/tFlowNet/tResData.h"
@@ -161,6 +165,9 @@ protected:
   double  maxReff;    // max lateral influx at the current time step
   double  Roughness;  // Uniform roughness
   double  Width;      // Uniform width
+  // pow(x,flowexp) results by x, direct mapped; NaN keys force the first compute
+  std::vector<double> cVelX = std::vector<double>(1024, std::nan("")), cVelV = std::vector<double>(1024);
+  double cVelExp{std::nan("")};
   double  kincoef;    // Uniform coefficient in power law relationship 
    
   double  *ais, *bis, *his, *reis, *siis, *rifis, *sumis;

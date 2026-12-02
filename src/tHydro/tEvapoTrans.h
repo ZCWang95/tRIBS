@@ -22,6 +22,7 @@
 #ifndef EVAPOTRANS_H
 #define EVAPOTRANS_H
 
+#include <cmath>
 #include "src/Headers/Inclusions.h"
 #include "src/tRasTin/tRainfall.h"
 
@@ -167,6 +168,8 @@ class tEvapoTrans
   double airTemp{}, dewTemp{}, surfTemp{}, Tso{}, Tlo{};
   double rHumidity{}, atmPress{}, windSpeed{}, skyCover{};
   double latitude{}, longitude{}, vPress{};
+  // Last vaporPress() inputs and results; NaN forces the first compute
+  double cVpTemp{std::nan("")}, cVpRH{std::nan("")}, cVpPress{}, cVpDew{};
   double inLongR{}, inShortR{}, outLongR{};
   double Tlinke{};
   double Is{}, Ic{}, Ics{}, Id{}, Ids{};
