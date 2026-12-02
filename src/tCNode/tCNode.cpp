@@ -127,6 +127,7 @@ tCNode::tCNode() :tNode()
 	snLHF = snSHF = snGHF = snPHF = snRLin = snRLout = snRSin = 0.0;
 	Unode = Uerror = 0.0;
 	cumUError = 0.0;
+	gwCarry = 0.0;
 	cumHrsSun = cumHrsSnow = 0.0;
 	cumLHF = cumSHF = cumPHF = cumRLin = cumRLout = cumRSin = cumGHF = cumMelt = 0.0;  
 	persTime = persTimeTemp = peakSWE = peakSWEtemp = initPackTime = peakPackTime = snDepth = 0.0;
@@ -268,6 +269,7 @@ tCNode::tCNode(tInputFile &infile) :tNode() {
 	snLHF = snSHF = snGHF = snPHF = snRLin = snRLout = snRSin = 0.0;
 	Unode = Uerror = 0.0;
 	cumUError = 0.0;
+	gwCarry = 0.0;
 	cumLHF = cumSHF = cumPHF = cumRLin = cumRLout = cumRSin = cumGHF = 0.0;
 	cumMelt = 0.0;
 	cumHrsSun = cumHrsSnow = 0.0;
@@ -1280,6 +1282,8 @@ void tCNode::writeRestart(ostream& rStr) const
   // elapsed-time accumulators that gate moisture-front and canopy-reset logic.
   BinaryWrite(rStr, StormLength);
   BinaryWrite(rStr, intstorm);
+  // Groundwater volume deferred by the deadband (restart format 6.5)
+  BinaryWrite(rStr, gwCarry);
 
   // Kinematic routing queues
   int size;
@@ -1366,6 +1370,7 @@ void tCNode::readRestartBody(istream& rStr)
   // Interstorm counters
   BinaryRead(rStr, StormLength);
   BinaryRead(rStr, intstorm);
+  BinaryRead(rStr, gwCarry);
 
   // Kinematic routing queues
   int size;
@@ -1386,7 +1391,7 @@ void tCNode::readRestartBody(istream& rStr)
 void tCNode::skipRestartBody(istream& rStr)
 {
   double d;
-  for (int i = 0; i < 25; i++) BinaryRead(rStr, d);
+  for (int i = 0; i < 26; i++) BinaryRead(rStr, d);  // 25 states + gwCarry
   int32_t count; int iv;
   BinaryRead(rStr, count);
   for (int i = 0; i < count; i++) BinaryRead(rStr, iv);

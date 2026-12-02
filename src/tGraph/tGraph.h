@@ -203,6 +203,7 @@ public:
   static void sendRunFlux(tCNode* cn);
   /// Receive runon flux data from upstream nodes
   static void receiveRunFlux(tCNode* cn);
+  static void syncRunonDonors();
 
 private:
 

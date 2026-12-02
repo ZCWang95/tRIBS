@@ -258,7 +258,7 @@ void Simulator::simulation_loop(tHydroModel *Moisture, tKinemat *Flow,
 #endif
 
       // Write restart files
-      if ( (optrestart == 1 || optrestart == 3) && timer->getCurrentTime() >= nextRestartDump) {
+      if ( (optrestart == 1 || optrestart == 3) && timer->getCurrentTime() >= nextRestartDump - tRunTimer::kTimeTol) {
           writeRestart(restartDir);
           nextRestartDump += restartIntrvl;
       }
@@ -315,7 +315,7 @@ void Simulator::PrintRunTimeVars(tHydroModel *Moisture, int opt)
           Cout<<"\n\tx=x=x Current time: "<<timer->getCurrentTime()
             <<" hour x=x=x"<<endl;
         }
-        else if (!fmod(timer->getCurrentTime(), timer->getGWTimeStep())) {
+        else if (tRunTimer::isMultiple(timer->getCurrentTime(), timer->getGWTimeStep())) {
           Cout<<"\tx=x=x Current time: "<<timer->getCurrentTime()
                 <<" hour x=x=x"<<endl;
         }
@@ -365,10 +365,10 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		// Possible combinations of Evapotrans and Intercept on/off
 		// 1) Both ON
 		if (EvapoTrans->getEToption() !=0 && Intercept->getIoption() != 0) {
-			if ( timer->getCurrentTime() == met_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), met_hour) ) {
 				EvapoTrans->callEvapoPotential();
 			}
-			if ( timer->getCurrentTime() == eti_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) ) {
 				EvapoTrans->callEvapoTrans( Intercept, 1);
 			}
 		}
@@ -382,10 +382,10 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		}
 		// 3) ET ON
 		if (EvapoTrans->getEToption() !=0 && Intercept->getIoption() == 0) {
-			if ( timer->getCurrentTime() == met_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), met_hour) ) {
 				EvapoTrans->callEvapoPotential();
 			}
-			if ( timer->getCurrentTime() == eti_hour )
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) )
 				EvapoTrans->callEvapoTrans( Intercept, 0);
 		}
 
@@ -399,7 +399,7 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		// Possible combinations of Evapotrans and Intercept on/off
 		// 1) BOTH ON
 		if (SnowPack->getEToption() !=0 && Intercept->getIoption() != 0) {
-			if ( timer->getCurrentTime() == eti_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) ) {
 
 				SnowPack->callSnowPack(Intercept,1);
             }
@@ -415,7 +415,7 @@ void Simulator::SurfaceHydroProcesses(tEvapoTrans *EvapoTrans,
 		}
 		// 3) ET ON
 		if (SnowPack->getEToption() !=0 && Intercept->getIoption() == 0) {
-			if ( timer->getCurrentTime() == eti_hour ) {
+			if ( tRunTimer::timeEq(timer->getCurrentTime(), eti_hour) ) {
 				SnowPack->callSnowPack(Intercept,0);
 			}
 
@@ -438,7 +438,7 @@ void Simulator::SubSurfaceHydroProcesses(tHydroModel *Moisture)
 	// Call Unsaturated Zone in tHydroModel
 	Moisture->UnSaturatedZone( timer->getTimeStep() );
     
-	GW_label = fmod(timer->getCurrentTime(), timer->getGWTimeStep());
+	GW_label = tRunTimer::isMultiple(timer->getCurrentTime(), timer->getGWTimeStep()) ? 0.0 : 1.0;
 	
 	// Call Saturated Zone in tHydroModel 
 	if (simCtrl->GW_model_label) {
@@ -460,7 +460,7 @@ void Simulator::SubSurfaceHydroProcesses(tHydroModel *Moisture)
 void Simulator::OutputSimulatedVars(tKinemat *Flow)
 {
 	// If it's necessary -> Output PixelInfo
-	if ( ! (fmod(timer->getCurrentTime(), timer->getEtIStep())) ) {
+	if ( tRunTimer::isMultiple(timer->getCurrentTime(), timer->getEtIStep()) ) {
 		if ( outp->nodeList )
 			outp->WritePixelInfo( timer->getCurrentTime() );
 	}
@@ -490,7 +490,7 @@ void Simulator::UpdateWaterBalance(tWaterBalance *Balance)
 	Balance->UnSaturatedBalance();
 	if (!GW_label)
 		Balance->SaturatedBalance();
-	if (timer->getCurrentTime() == met_hour)
+	if (tRunTimer::timeEq(timer->getCurrentTime(), met_hour))
 		Balance->CanopyBalance();
 	Balance->BasinStorage( timer->getCurrentTime() );
 	return;
@@ -520,7 +520,7 @@ void Simulator::get_next_mrain(int mode)
 	// incrementing each time by dtRain. It is assumed that rainfall 
 	// for the next found file can be applied to ALL simulation periods 
 	// preceding the end of the interval of found rainfall input
-	if (lmr_hour < begin_hour && mode==AUTO_INPUT) { 
+	if (lmr_hour < begin_hour - tRunTimer::kTimeTol && mode==AUTO_INPUT) {
 		
 		timer->addRainTime();
 		// Unless a file is detected - go through possible list
@@ -552,7 +552,7 @@ void Simulator::get_next_mrain(int mode)
 		}
 	}
 	
-	else if (lmr_hour < begin_hour && mode==STD_INPUT) { 
+	else if (lmr_hour < begin_hour - tRunTimer::kTimeTol && mode==STD_INPUT) {
 		timer->addRainTime();
 		
 		if ( !(rainIn->Compose_In_Mrain_Name(timer)) ) { 
@@ -577,12 +577,12 @@ void Simulator::get_next_mrain(int mode)
 *****************************************************************************/
 void Simulator::get_next_met() 
 {    
-	if (met_hour < timer->getCurrentTime() ) { 
+	if (met_hour < timer->getCurrentTime() - tRunTimer::kTimeTol ) { 
 		timer->addMetTime(1);
 		met_hour = timer->getMetTime(1);
 	}
 	
-	if (eti_hour < timer->getCurrentTime() ) { 
+	if (eti_hour < timer->getCurrentTime() - tRunTimer::kTimeTol ) { 
 		timer->addMetTime(2);
 		eti_hour = timer->getMetTime(2);
 	}
@@ -684,7 +684,7 @@ void Simulator::writeRestart(char* directory) const
   if (tParallel::isMaster()) {
     fstream rStr;
     rStr.open(sFile.str().c_str(), ios::out|ios::binary);
-    uint32_t magic = 0x54524853u, schema = 2u, verMaj = 6u, verMin = 4u;
+    uint32_t magic = 0x54524853u, schema = 2u, verMaj = 6u, verMin = 5u;
     BinaryWrite(rStr, magic);   BinaryWrite(rStr, schema);
     BinaryWrite(rStr, verMaj);  BinaryWrite(rStr, verMin);
     BinaryWrite(rStr, ct);      BinaryWrite(rStr, yr);
@@ -704,7 +704,7 @@ void Simulator::writeRestart(char* directory) const
 
   fstream rStr;
   rStr.open(sFile.str().c_str(), ios::out|ios::binary);
-  uint32_t magic = 0x54524853u, schema = 1u, verMaj = 6u, verMin = 4u;
+  uint32_t magic = 0x54524853u, schema = 1u, verMaj = 6u, verMin = 5u;
   BinaryWrite(rStr, magic);   BinaryWrite(rStr, schema);
   BinaryWrite(rStr, verMaj);  BinaryWrite(rStr, verMin);
   BinaryWrite(rStr, ct);      BinaryWrite(rStr, yr);
@@ -760,6 +760,11 @@ void Simulator::readRestart(tInputFile &InFl)
 
   BinaryRead(rStr, verMaj);
   BinaryRead(rStr, verMin);
+  if (verMaj != 6u || verMin < 5u) {
+    cerr << "ERROR: Restart file format " << verMaj << "." << verMin
+         << " predates 6.5 (no deferred groundwater state); regenerate it with this version." << endl;
+    exit(1);
+  }
 
   double   fileCt;
   int32_t  yr, mo, dy, hr, snOpt, totalN, totalOut;

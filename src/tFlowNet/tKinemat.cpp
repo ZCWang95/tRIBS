@@ -57,6 +57,12 @@ tKinemat::tKinemat(SimulationControl *sPtr, tMesh<tCNode> *gridRef, tInputFile &
     ChannelConduc = TransientConduc = reis1 = Pchannel = Preach = 0.0; //ASM 2/8/2017
     CountLimit = Count = 0; //ASM
     PsiB = PoreInd = 0.0;//ASM
+    grossLat = NULL;
+    solverRelTol = 1.0e-6;
+    solverAbsTol = 1.0e-10;
+    kwExit = 0;
+    nReachSolves = nFailedSolves = nDryRows = 0;
+    solverResidVol = failedResidVol = dryResidVol = 0.0;
     NodeLoss = clis = NULL; // ASM 2/9/2017 clis stands for channel loss and is supposed to mimic the ais, bis etc.
 
     // Lateral influx time increment [hours]. Hillslope runoff is bucketed into
@@ -208,6 +214,21 @@ tKinemat::~tKinemat() {
     }
     OutletNode->deleteDataStack();
 
+#ifdef PARALLEL_TRIBS
+    long counts[] = {nReachSolves, nFailedSolves, nDryRows};
+    long globalCounts[3] = {};
+    MPI_Reduce(counts, globalCounts, 3, MPI_LONG, MPI_SUM, MASTER_PROC, MPI_COMM_WORLD);
+    nReachSolves = globalCounts[0];
+    nFailedSolves = globalCounts[1];
+    nDryRows = globalCounts[2];
+    solverResidVol = tParallel::sum(solverResidVol);
+    failedResidVol = tParallel::sum(failedResidVol);
+    dryResidVol = tParallel::sum(dryResidVol);
+#endif
+    Cout << "Channel routing solver: " << nReachSolves << " reach solves, " << nFailedSolves
+         << " not converged; net equation residual " << solverResidVol << " m3 (positive = water created), "
+         << failedResidVol << " m3 in unconverged solves; positive residual " << dryResidVol << " m3 in "
+         << nDryRows << " rows at dry nodes whose outflow exceeds every supply (central scheme)" << endl;
     Cout << "tKinemat Object has been destroyed..." << endl << flush;
 }
 
@@ -478,6 +499,10 @@ void tKinemat::AllocateMemory(int NN) {
     assert(clis != 0);
     NodeLoss = new double[n]; // ASM 2/17/17 (2 lines)
     assert(NodeLoss != 0);
+    grossLat = new double[n];
+    assert(grossLat != 0);
+    for (int k = 0; k < n; k++)
+        clis[k] = NodeLoss[k] = grossLat[k] = 0.0;
 
     // The following three vectors contain information only for stream
     // links (n-1) in total but it is more convenient to use size 'n' instead
@@ -525,6 +550,7 @@ void tKinemat::FreeMemory() {
     if (Y3 != NULL) delete[] Y3;
     if (clis != NULL) delete[] clis;
     if (NodeLoss != NULL) delete[] NodeLoss;
+    if (grossLat != NULL) delete[] grossLat;
 
     ais = NULL;
     bis = NULL;
@@ -539,6 +565,7 @@ void tKinemat::FreeMemory() {
     Y3 = NULL;
     clis = NULL; // ASM 2/10/2017
     NodeLoss = nullptr;
+    grossLat = nullptr;
 
     return;
 }
@@ -676,22 +703,78 @@ void tKinemat::RunRoutingModel(int it, int *check, double timeStep) {
         }
 
 
-        // Assign reach percolation to total channel percolation ASM 2/10/2017
-        Pchannel += Preach;
-
-        // Run kinematic wave routing model
-        if (NNodesIter.DatRef() == 2)
-            SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
-        else
-            KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
-
-        // Clamp computed water depths to zero. Transmission losses can drive depths
-        // slightly negative during low-flow conditions. Negative depths cause pow(h, 5/3) to produce NaN.
-        // This "post-solve clamp" is a practical approach. The alternative would be bounding
-        // res[i] more tightly before solving so depths never go below zero but we would have
-        // to know the available water volume per link in advance i.e. its circular.
+        bool lossOn = (percolationOption == 1 || percolationOption == 2);
+        double *hOld = new double[n];   // levels at time t, needed to evaluate the solved equations
+        double *Feff = new double[n];   // per-row equation residual over the step [m3/s]
+        int status = 0;
         for (int i = 0; i < n; i++)
-            if (his[i] < 0.0) his[i] = 0.0;
+            hOld[i] = his[i];
+
+        for (int pass = 0; ; pass++) {
+            // Two-node reach: if the sink exceeds what is available even when the
+            // channel empties (residual at zero depth > 0), SolveForTwoNodeReach
+            // keeps the old level and the loss would never be removed. Accept only
+            // the part of the sink that empties the channel.
+            if (lossOn && NNodesIter.DatRef() == 2) {
+                double c3 = TwoNodeResidual(0.0, hOld);
+                if (c3 > 0.0 && clis[0] > 0.0) {
+                    double cut = (c3 < clis[0]) ? c3 : clis[0];
+                    clis[0] -= cut;
+                    reis[0] += cut;
+                }
+            }
+
+            // Run kinematic wave routing model (validated)
+            status = SolveReachStep(hOld, Feff, check);
+
+            // With transmission losses, book as loss only what the solved levels
+            // removed. If sinks had to be reduced, solve again from the levels at
+            // time t with the accepted sinks (at most twice); the last pass is
+            // reconciled without a further solve.
+            if (!lossOn)
+                break;
+            double cut = ReconcileChannelLoss(Feff);
+            if (pass == 2 || cut <= 1.0e-12 + 1.0e-9 * Preach)
+                break;
+            for (int i = 0; i < n; i++)
+                his[i] = hOld[i];
+        }
+
+        // Solver bookkeeping: the remaining residual of the solved equations is
+        // water the routing step created (> 0) or removed (< 0).
+        {
+            double rv = 0.0;
+            for (int r = 0; r < m; r++)
+                rv += Feff[r] * dt;
+            nReachSolves++;
+            solverResidVol += rv;
+            if (status != 0) {
+                nFailedSolves++;
+                failedResidVol += rv;
+                // Rows at dry nodes whose outflow (set by the downstream node in
+                // the central Galerkin scheme) exceeds inflow, net lateral inflow
+                // and stored water have no non-negative solution at any time
+                // step; their residual is reported separately.
+                const double fk2 = 5. / 3.;
+                for (int r = 0; r < m; r++) {
+                    if (his[r + 1] > 1.1e-6 || Feff[r] <= 0.0)
+                        continue;
+                    double qin = (r == 0) ? qit : 0.5 * C[r] * pow(his[r], fk2);
+                    double qout = (r < m1) ? 0.5 * C[r + 2] * pow(his[r + 2], fk2)
+                                           : 0.5 * C[m] * pow(his[m], fk2);
+                    double supply = qin + ((reis[r] > 0.0) ? reis[r] : 0.0) + Y2[r] * hOld[r + 1];
+                    if (qout > supply) {
+                        nDryRows++;
+                        dryResidVol += Feff[r] * dt;
+                    }
+                }
+            }
+        }
+        delete[] hOld;
+        delete[] Feff;
+
+        // Assign reach percolation (accepted loss) to total channel percolation ASM 2/10/2017
+        Pchannel += Preach;
 
         // Update computed values of levels & Qs
 
@@ -803,8 +886,7 @@ void tKinemat::RunHydrologicRouting() {
                 if (timer->getStepForSpecifiedDT(timer->getCurrentTime(), dtReff) == nSStep) {
 
                     // If current time is the end of Reff interval
-                    if ((int) ceil(timer->getCurrentTime() / dtReff) ==
-                        (int) floor(timer->getCurrentTime() / dtReff))
+                    if (tRunTimer::isMultiple(timer->getCurrentTime(), dtReff))
                         vRunoff /= (timer->getTimeStep() * 3600.);
                         // If current time is not the end of Reff interval
                     else
@@ -827,8 +909,7 @@ void tKinemat::RunHydrologicRouting() {
                 nSStep = timer->getStepForSpecifiedDT(timer->getCurrentTime(), dtReff);
 
                 // If current time is the end of Reff interval
-                if ((int) ceil(timer->getCurrentTime() / dtReff) ==
-                    (int) floor(timer->getCurrentTime() / dtReff))
+                if (tRunTimer::isMultiple(timer->getCurrentTime(), dtReff))
                     vRunoff /= (timer->getTimeStep() * 3600.);
                     // If current time is not the end of Reff interval
                 else
@@ -1203,48 +1284,21 @@ void tKinemat::AssignLateralInflux() {
                 //}
                 Preach += clis[i];
             } else if (percolationOption == 1 || percolationOption == 2) {
-                // Apply bed infiltration loss to this interior link.
-                // When water is present (his[i] > 0), the full NodeLoss is applied
-                // even if it exceeds the lateral inflow. reis[i] is allowed to go
-                // negative, which the kinematic wave solver correctly interprets as
-                // a net sink withdrawing water from in-channel flow.
-                // When the channel is dry, loss is capped at available lateral inflow.
-                if (his[i] > 0.0) {
-                    // The solver still receives the full potential sink (routing
-                    // unchanged), but the ledger (clis -> setChannelPerc -> mrf
-                    // ChannelPerc) books only what the node can supply this time
-                    // step: stored water in its control volume plus incoming
-                    // lateral influx. Otherwise the full Darcy rate is reported
-                    // indefinitely off tiny recession depths.
-                    double ctrlLen = 0.5 * ais[i];
-                    if (i > 0)
-                        ctrlLen += 0.5 * ais[i - 1];
-                    double availRate = his[i] * bis[i] * ctrlLen / dt;
-                    if (reis[i] > 0.0)
-                        availRate += reis[i];
-                    clis[i] = (NodeLoss[i] < availRate) ? NodeLoss[i] : availRate;
-                    reis[i] -= NodeLoss[i];
-                } else if (reis[i] > NodeLoss[i]) {
-                    clis[i] = NodeLoss[i];
-                    reis[i] -= NodeLoss[i];
-                } else {
-                    // Guard because reis[i] should theoretically never be negative at this point in the code
-                    if (reis[i] > 0.0) {
-                        clis[i] = reis[i];
-                    } else {
-                        clis[i] = 0.0;
-                    }
-                    reis[i] = 0.0;
-                }
-                Preach += clis[i]; // ASM 2/16/2017 this sums percolation in the channel
+                // Bed infiltration loss for equation row i (control volume of
+                // node i+1). The demand is limited to what that control volume
+                // can supply; the solved levels decide the accepted loss in
+                // ReconcileChannelLoss(), which is the only value booked.
+                ApplyChannelLossDemand(i);
+                Preach += clis[i]; // provisional; recomputed after the solve
             }
 
 
         } //ASM
         else if (i == m1) {
-            if (cend == OutletNode)
-                reis[i] += reis[m];
-            reis[i] /= 2.;
+            // Half of the last link's lateral inflow belongs to this row; the
+            // basin outlet node's own lateral inflow has no downstream link and
+            // belongs to this row entirely (previously only half was added).
+            reis[i] = 0.5 * reis[i] + ((cend == OutletNode) ? reis[m] : 0.0);
 
             //ASM 2/8/2017: (Next 10 lines)
             if (percolationOption == 3) {        //ASM Green Ampt Method
@@ -1296,30 +1350,12 @@ void tKinemat::AssignLateralInflux() {
                 //}
                 Preach += clis[i];
             } else if (percolationOption == 1 || percolationOption == 2) {
-                // Same logic as interior links above applied to the last link in
-                // reach, including the availability cap on the booked loss.
-                if (his[i] > 0.0) {
-                    double ctrlLen = 0.5 * ais[i];
-                    if (i > 0)
-                        ctrlLen += 0.5 * ais[i - 1];
-                    double availRate = his[i] * bis[i] * ctrlLen / dt;
-                    if (reis[i] > 0.0)
-                        availRate += reis[i];
-                    clis[i] = (NodeLoss[i] < availRate) ? NodeLoss[i] : availRate;
-                    reis[i] -= NodeLoss[i];
-                } else if (reis[i] > NodeLoss[i]) {
-                    clis[i] = NodeLoss[i];
-                    reis[i] -= NodeLoss[i];
-                } else {
-                    // Guard because reis[i] should theoretically never be negative at this point in the code
-                    if (reis[i] > 0.0) {
-                        clis[i] = reis[i];
-                    } else {
-                        clis[i] = 0.0;
-                    }
-                    reis[i] = 0.0;
-                }
-                Preach += clis[i]; // ASM 2/16/2017 this sums percolation in the channel reach
+                // Bed infiltration loss for equation row i (control volume of
+                // node i+1). The demand is limited to what that control volume
+                // can supply; the solved levels decide the accepted loss in
+                // ReconcileChannelLoss(), which is the only value booked.
+                ApplyChannelLossDemand(i);
+                Preach += clis[i]; // provisional; recomputed after the solve
             } //end ASM
         }
 
@@ -1327,6 +1363,154 @@ void tKinemat::AssignLateralInflux() {
 
 
     return;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::ApplyChannelLossDemand(i)
+**
+**  Sets the sink for equation row i (node i+1) from the Darcy demand
+**  NodeLoss[i], limited to what that row can supply in this step as the
+**  equations see it: the storage released if node i+1 empties (diagonal mass
+**  term Y2), positive lateral inflow, and the row's share of the inflow from
+**  node i at the start of the step (half of Q_i; central flux). grossLat keeps
+**  the lateral inflow before the loss; clis holds the sink passed to the solver
+**  until ReconcileChannelLoss.
+**
+*****************************************************************************/
+void tKinemat::ApplyChannelLossDemand(int i) {
+    grossLat[i] = reis[i];
+    double avail = Y2[i] * his[i + 1];
+    if (reis[i] > 0.0)
+        avail += reis[i];
+    if (his[i] > 0.0)
+        avail += 0.5 * C[i] * pow(his[i], 5. / 3.);
+    double sink = NodeLoss[i];
+    if (sink > avail)
+        sink = avail;
+    if (sink < 0.0)
+        sink = 0.0;
+    clis[i] = sink;
+    reis[i] -= sink;
+    return;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::TwoNodeResidual(X, hOld)
+**
+**  Residual of the equation solved by SolveForTwoNodeReach at level X for
+**  node 1 (same coefficients), using levels hOld at time t.
+**
+*****************************************************************************/
+double tKinemat::TwoNodeResidual(double X, const double *hOld) {
+    double c1 = 0.5 * C[1];
+    double c2 = Y2[0];
+    double c3 = Y3[0] * (H0 - hOld[0]) - c2 * hOld[1] - qit - reis[0];
+    return c1 * pow(X, 5. / 3.) + c2 * X + c3;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::ReconcileChannelLoss(hOld)
+**
+**  After the solve (and the depth clamp), evaluates each equation row at the
+**  returned levels. A positive residual on a row with loss means the levels
+**  removed less water than the sink assumed (infeasible sink, early Newton
+**  exit, kept level or clamp). The residual is linear in the lateral term, so
+**  reducing that row's sink by the residual makes the returned levels satisfy
+**  the row. Rows are coupled through the consistent mass matrix and central
+**  flux, so an infeasible sink also leaves positive residuals on neighbouring
+**  rows without sink; that remainder is taken from the reach's remaining sinks
+**  in proportion, so that the booked reach total equals the water the levels
+**  removed. The reduced sink is the accepted loss and the only value booked
+**  (clis -> ChannelPerc, Preach, Pchannel). Returns the total reduction [m3/s].
+**  The accepted loss leaves the model domain, as before.
+**
+*****************************************************************************/
+double tKinemat::ReconcileChannelLoss(double *F) {
+    // F: per-row residual over the step from SolveReachStep [m3/s]; reduced
+    // here by the accepted cuts so it stays the residual of the booked state.
+    double totalCut = 0.0, remainder = 0.0, remaining = 0.0;
+    for (int r = 0; r < m; r++) {
+        double cut = 0.0;
+        if (F[r] > 0.0 && clis[r] > 0.0) {
+            cut = (F[r] < clis[r]) ? F[r] : clis[r];
+            clis[r] -= cut;
+            reis[r] += cut;
+            totalCut += cut;
+            F[r] -= cut;
+        }
+        if (F[r] > 0.0)
+            remainder += F[r];
+        remaining += clis[r];
+    }
+    if (remainder > 0.0 && remaining > 0.0) {
+        double frac = (remainder < remaining) ? remainder / remaining : 1.0;
+        for (int r = 0; r < m; r++) {
+            double cut = frac * clis[r];
+            clis[r] -= cut;
+            reis[r] += cut;
+            totalCut += cut;
+            F[r] -= cut;
+        }
+    }
+    Preach = 0.0;
+    for (int r = 0; r < m; r++)
+        Preach += clis[r];
+    return totalCut;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::RowsConverged(F, h, hStart)
+**
+**  Scale-aware convergence test for the routing equations. h holds the levels
+**  of all reach nodes at the end of the step (h[0] = upper boundary), hStart
+**  those at its start. Row r (node r+1) converges when
+**    |F[r]| <= solverRelTol * (inflow + outflow + |lateral| + storage rate)
+**              + solverAbsTol
+**  The previous test was absolute (1e-4 m3/s; 1e-6 for the initial guess),
+**  which accepted unsolved steps on small channels.
+**
+*****************************************************************************/
+bool tKinemat::RowsConverged(const double *F, const double *h, const double *hStart) {
+    const double fk2 = 5. / 3.;
+    for (int r = 0; r < m; r++) {
+        double qin = (r == 0) ? qit : 0.5 * C[r] * pow(h[r], fk2);
+        double qout = (r < m1) ? 0.5 * C[r + 2] * pow(h[r + 2], fk2)
+                               : 0.5 * C[m] * pow(h[m], fk2);
+        double hs = (h[r + 1] > hStart[r + 1]) ? h[r + 1] : hStart[r + 1];
+        double scale = qin + qout + fabs(reis[r]) + Y2[r] * hs;
+        if (!(fabs(F[r]) <= solverRelTol * scale + solverAbsTol))
+            return false;
+    }
+    return true;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::SolveReachStep(hOld, Feff, check)
+**
+**  Solves the current reach for one routing step from levels hOld and
+**  validates the result by evaluating every equation at the returned levels,
+**  whatever exit the Newton solver took. Feff returns the per-row residual
+**  [m3/s]. Returns 0 (all rows converged) or 2 (not converged; the levels are
+**  kept and the residual is reported by RunRoutingModel).
+**
+*****************************************************************************/
+int tKinemat::SolveReachStep(const double *hOld, double *Feff, int *check) {
+    if (n == 2)
+        SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
+    else
+        KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
+    for (int i = 0; i < n; i++)
+        if (his[i] < 0.0) his[i] = 0.0;
+    if (n == 2)
+        Feff[0] = TwoNodeResidual(his[1], hOld);
+    else
+        ComputeFunction(Feff, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
+    return RowsConverged(Feff, his, hOld) ? 0 : 2;
 }
 
 /*****************************************************************************
@@ -1365,8 +1549,7 @@ double tKinemat::RetrieveQeff(tCNode *cmove) {
             value = QIter.DatRef();
 
             // If current time is the end of Reff interval
-            if ((int) ceil(timer->getCurrentTime() / dtReff) ==
-                (int) floor(timer->getCurrentTime() / dtReff)) {
+            if (tRunTimer::isMultiple(timer->getCurrentTime(), dtReff)) {
 
                 if (TimeInd->getSize() == 1) {
                     TimeInd->Flush();
@@ -1565,15 +1748,19 @@ void tKinemat::SolveForTwoNodeReach(double *Cd, double *Y1d,
     // Pay attention, values start from 0...
 
     // XX[0] is the specified by the boundary condition
+    // Same row as the last equation of the general scheme (ComputeFunction,
+    // F[m1]): storage weights 1/3*l_0*b_1 on the unknown node and 1/6*l_0*b_0
+    // on the boundary node (Y2, Y3). The previous weights (1/6 and 1/3) were swapped.
     c1 = 0.5 * Cd[1];
-    c2 = 0.5 * Y2d[0];  // we get 1/6*l_0*b_1/dt
-    c3 = 2 * Y3d[0] * (H0d - HLev[0]) - c2 * HLev[1] - Qit - Reff[0];
+    c2 = Y2d[0];
+    c3 = Y3d[0] * (H0d - HLev[0]) - c2 * HLev[1] - Qit - Reff[0];
 
-    // If c3 is somehow turns out to be positive, just keep the
-    // level from the preceding time step. c3 _must_ be negative
-    // for the equation to have positive roots
+    // c3 > 0: no non-negative level satisfies the equation (outflow and storage
+    // change exceed the supply even when the link empties). The empty link has
+    // the smallest residual; SolveReachStep reports it. (Previously the old
+    // level was kept.)
     if (c3 > 0.0)
-        XX = HLev[1];
+        XX = 0.0;
     else
         XX = rtsafe(polynomialH, c1, c2, c3, 0., 40., 1.0E-6, H0d);
 
@@ -1655,16 +1842,21 @@ void tKinemat::KinematWave(double *c, double *y1,
     // Compute minimization function 'f'
     f = fmin(F, m);
 
-    // Test the initial guess for being root
-    // ...more stringent test than simply TOLF
-    test = 0.0;
-    for (i = 0; i < m; i++) {
-        if (fabs(F[i]) > test)
-            test = fabs(F[i]);
-    }
-    if (test < 0.01 * TOLF) {
-        *check = 0;
-        FREERETURN
+    // Test the initial guess for being root (scale-aware test, see RowsConverged)
+    kwExit = 0;
+    {
+        double *hTry = new double[n];
+        hTry[0] = Hupp;
+        for (i = 0; i < m; i++)
+            hTry[i + 1] = X1[i];
+        bool ok = RowsConverged(F, hTry, HLev);
+        delete[] hTry;
+        if (ok) {
+            *check = 0;
+            kwExit = 1;
+            UpdateHsShifted(X1, HLev, Hupp, m);
+            FREERETURN
+        }
     }
 
     for (sum = 0.0, i = 0; i < m; i++)
@@ -1709,13 +1901,18 @@ void tKinemat::KinematWave(double *c, double *y1,
         lnsrch(m, X, fold, gradf, XR, X1, &f, stpmax, check,
                F, c, y1, y2, y3, Reff, HLev, Qit, Hupp);
 
-        test = 0.0;
-        for (i = 0; i < m; i++) {
-            if (fabs(F[i]) > test)
-                test = fabs(F[i]);  // Pick the maximum value
+        bool fConv;
+        {
+            double *hTry = new double[n];
+            hTry[0] = Hupp;
+            for (i = 0; i < m; i++)
+                hTry[i + 1] = X1[i];
+            fConv = RowsConverged(F, hTry, HLev);
+            delete[] hTry;
         }
-        if (test < TOLF) { // TEST for convergence on function values
+        if (fConv) { // TEST for convergence on function values
             *check = 0;
+            kwExit = 2;
             UpdateHsShifted(X1, HLev, Hupp, m); // Update HLev for t=(j+1)
 
             FREERETURN
@@ -1730,6 +1927,7 @@ void tKinemat::KinematWave(double *c, double *y1,
                     test = temp;
             }
             *check = (test < TOLMIN ? 1 : 0);
+            kwExit = (*check) ? 4 : 3;
             UpdateHsShifted(X1, HLev, Hupp, m); // <--- Update HLev for t=(j+1)
 
             FREERETURN
@@ -1742,13 +1940,17 @@ void tKinemat::KinematWave(double *c, double *y1,
                 test = temp;
         }
         if (test < TOLX) {
+            kwExit = 5;
             UpdateHsShifted(X1, HLev, Hupp, m); //Update HLev for t=(j+1)
 
             FREERETURN
         }
     }
-    cerr << "MAXITS exceeded in newt" << endl << flush;
-    return;
+    // MAXITS: keep the last iterate (previously the levels were left at time t,
+    // dropping the step's inflow); SolveReachStep checks the residual.
+    kwExit = 6;
+    UpdateHsShifted(X1, HLev, Hupp, m);
+    FREERETURN
 }
 
 #undef MAXITS

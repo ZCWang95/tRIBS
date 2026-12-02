@@ -1334,8 +1334,8 @@ void tCOutput<tSubNode>::WritePixelInfo( double time )
 		int hour, minute;
 		char extension[20];
 		
-		hour   = (int)floor(time);
-		minute = (int)((time-hour)*100);
+		hour   = (int)floor(time + tRunTimer::kTimeTol);
+		minute = (int)floor((time-hour)*100 + 1.0e-4); if (minute < 0) minute = 0;
         snprintf(extension,sizeof(extension),"%04d.%02d", hour, minute);
 		
 		// Writing to a file dynamic variables of node of interest  
@@ -1629,8 +1629,8 @@ void tCOutput<tSubNode>::WriteDynamicVars( double time )
 	int hour, minute;
 	char extension[20];
 	
-	hour   = (int)floor(time);
-	minute = (int)floor((time-hour)*60);
+	hour   = (int)floor(time + tRunTimer::kTimeTol);
+	minute = (int)floor((time-hour)*60 + 1.0e-4); if (minute < 0) minute = 0;
 
 	// Write Header. Cout, not cout: every rank reaches this line at the same
 	// timestep, so raw cout printed one identical copy per processor.
@@ -1748,8 +1748,8 @@ void tCOutput<tSubNode>::WriteIntegrVars( double time )
 	tSubNode *cn;
 	tMeshListIter<tSubNode> ni( this->g->getNodeList() );
 	
-	hour   = (int)floor(time);
-	minute = (int)floor((time-hour)*60);
+	hour   = (int)floor(time + tRunTimer::kTimeTol);
+	minute = (int)floor((time-hour)*60 + 1.0e-4); if (minute < 0) minute = 0;
 	
 	snprintf(extension, sizeof(extension), ".%04d_%02di", hour, minute);
 

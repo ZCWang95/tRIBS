@@ -731,8 +731,8 @@ void tHydroModel::SetupNodeUSZ(tCNode *cn)
 	IntStormVar    = cn->getIntStormVar(); // interstorm variable
 
 	// Re-set runoff which is accumulated over 'EtIStep' time interval
-	if ( !(fmod((timer->getCurrentTime() - timer->getTimeStep()),
-				timer->getEtIStep())) )
+	if ( tRunTimer::isMultiple(timer->getCurrentTime() - timer->getTimeStep(),
+				timer->getEtIStep()) )
 		cn->setSrf_Hr(0.0);
 }
 
@@ -907,6 +907,10 @@ void tHydroModel::UnSaturatedZone(double dt)
 		qrunon = 0.0;
 		if (RunOnoption)
 			qrunon = GetCellRunon( cn, dt );
+		// Store this step's run-on depth (horizontal-plane mm, like Srf) so
+		// SetCellRunon() deducts the consumed donor runoff with the current
+		// value; previously RunOn was never set here and stayed stale/zero.
+		cn->setRunOn(qrunon/Cos*dt);
 
 		// Calculate accumulated rain [m^3]
 		TotRain += (Ractual*dt*cn->getVArea()/1000.);
@@ -1146,7 +1150,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//----------------
 			case WTDropsFromSurf:
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 				if (R1 < 0.0)
 					NwtNew = Newton(fabs(R1*dt), 0.0);
 
@@ -1204,7 +1208,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//----------------
 			case IntStormBelow:
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 
 
                 Mdelt = Ths*NwtOld - (MuOld + R1*dt); // Pixel moisture deficit
@@ -1247,7 +1251,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn - QpOut))*Cos;
+				R1 = (R + (QpIn - QpOut))*Cos + qrunon;
 				MuNew  = MuOld + R1*dt;
 				NwtNew = NwtOld;
 				MiNew  = MiOld;
@@ -1503,7 +1507,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				//---------------
 			case Storm_Evol:
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 				Mdelt = Ths*NwtOld - (MuOld + R1*dt);
 				NwtNew = Newton(Mdelt, NwtOld);
 				RiNew = RuNew = 0.0;
@@ -1540,7 +1544,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 				NwtNew= NwtOld;
 				MuNew = MuOld + R1*dt;
@@ -1807,7 +1811,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 				else
 					IntStormVar = 0.0;
 
-				R1 = (R + (QpIn-QpOut))*Cos;
+				R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 				NwtNew = NwtOld;
 				MuNew = MuOld + R1*dt;
@@ -2001,7 +2005,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 							// The newcoming moisture is not taken into account
 							// define the flux based on old state variables
 
-							R1 = (R + (QpIn-QpOut))*Cos;
+							R1 = (R + (QpIn-QpOut))*Cos + qrunon;
 
 							// Infiltration excess runoff is generated
 							if (R1 >= qn) {
@@ -2058,15 +2062,27 @@ void tHydroModel::UnSaturatedZone(double dt)
 								ThRiNf = get_InitMoist_depthZ(NfNew);
 								NfNew += (MuNew - (AA+BB))/(Ths-ThRiNf);
 								if (NfNew >= (NwtNew+Psib)) {
-									if (MuNew >= (NwtOld*Ths))
-										sbsrf += (MuNew - NwtOld*Ths);
-									NwtNew = 0.0;
-									RiNew = RuNew = 0.0;
-									MiNew = MuNew = 0.0;
-									NfNew = NtNew = 0.0;
+									// Front reached the capillary fringe. A full column
+									// saturates and sheds the excess as a RATE (was missing
+									// /dt); an underfilled column raises the water table
+									// instead of being marked saturated (which created water).
+									if (MuNew >= (NwtOld*Ths)) {
+										sbsrf += (MuNew - NwtOld*Ths)/dt;
+										NwtNew = 0.0;
+										RiNew = RuNew = 0.0;
+										MiNew = MuNew = 0.0;
+										NfNew = NtNew = 0.0;
+									}
+									else {
+										NwtNew = Newton(NwtOld*Ths - MuNew, 0.0);
+										MuNew = MiNew = get_Total_Moist(NwtNew);
+										RiNew = RuNew = 0.0;
+										NfNew = NtNew = NwtNew;
+									}
 								}
 								else {
-									MuNew = AA+BB;
+									// The front was advanced to hold MuNew; keep MuNew
+									// (resetting it to AA+BB deleted the surplus).
 									RuNew = Ksat*F*NfNew/expm1(F*NfNew);
 								}
 							}
@@ -2193,6 +2209,12 @@ void tHydroModel::UnSaturatedZone(double dt)
 
 		cn->addSrf_Hr(srf*dt); // WR debug 02062024-- this scaled by dt so appears that it is only a total (mm), but its re-set every hour it the total runoff in an hour as written to .pixel file
 		cn->setsrf(srf*dt);
+
+		// Run-on bookkeeping for this receiver, done here (nodes are visited
+		// upstream to downstream) so that donors are final when read and each
+		// donor is deducted exactly once, by its single downstream receiver.
+		if (RunOnoption)
+			SetCellRunon( cn, cn->getSrf()/dt, cn->getRunOn()/dt, dt, 1 );
 		cn->addCumSrf(srf*dt);
 		cn->setsbsrf(sbsrf*dt);
 		cn->sethsrf(hsrf*dt);
@@ -2387,6 +2409,7 @@ void tHydroModel::UnSaturatedZone(double dt)
   } // End of long while node loop
 
 #ifdef PARALLEL_TRIBS
+  if (RunOnoption) tGraph::syncRunonDonors();
   // Send Qstrm, NwtOld, and NfOld to upstream reach outlet nodes
   tGraph::sendOverlap();
   // Receive as Qstrm, NwtOld, and NfOld from downstream reach head nodes
@@ -2407,14 +2430,7 @@ void tHydroModel::UnSaturatedZone(double dt)
 		}
 	}
 
-	// In order to properly take care of the actual generated runoff in the element
-	if (RunOnoption) {
-		cn = nodIter.FirstP();
-		while ( nodIter.IsActive() ) {
-			SetCellRunon( cn, cn->getSrf()/dt, cn->getRunOn()/dt, dt, 1 );
-			cn = nodIter.NextP();
-		}
-	}
+	// Run-on adjustment is now applied per node inside the loop above.
 }
 
 //=========================================================================
@@ -3288,7 +3304,12 @@ void tHydroModel::SaturatedZone(double dtGW)
 		DtoBedrock = cn->getBedrockDepth(); // added by CJC2020
 
 		// Calculate approximate water table depth (Cos to get actual area)
-		NwtNew = NwtOld + dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/(Area*Ths);
+		// Lateral volume this step plus any volume deferred by the deadband
+		// in earlier steps [mm*m^2]; previously small exchanges were discarded.
+		double gwVol = dtGW*(cn->getGwaterChng()*1.0E-6) + cn->getGwCarry();
+		cn->setGwCarry(0.0);
+		NwtNew = NwtOld + gwVol*Cos/(Area*Ths);
+		bool gwExfiltrated = (NwtNew < 0.0);  // inflow already shed as satsrf below
 		if (NwtNew < 0.0) {
 			satsrf = fabs(NwtNew*Ths)/dtGW;
 			NwtNew=0.0;
@@ -3331,6 +3352,10 @@ void tHydroModel::SaturatedZone(double dtGW)
 
 				//----------------
 			case GW_Initial:
+				// Change below the 1e-3 mm deadband: keep the state, but defer the
+				// volume to the next GW step instead of discarding it.
+				if (!gwExfiltrated)
+					cn->setGwCarry(gwVol);
 				NwtNew=NwtOld;
 				MuNew=MuOld;
 				MiNew=MiOld;
@@ -3470,7 +3495,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 								// of moisture in the top layer: adjust everything else
 								if (Mdelt >= NfOld*Ths) {
 									// Total influx from the saturated zone
-									Mdelt = -dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/Area;
+									Mdelt = -gwVol*Cos/Area;
 									NwtNew = Newton((Ths*NwtOld - (MuOld+Mdelt)), (NtOld-Psib));
 									MuNew = MiNew = get_Total_Moist(NwtNew);
 									RiNew = RuNew = 0.0;
@@ -3537,7 +3562,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 								// There is groundwater - unsaturated zone interaction
 								if (NfNew >= (NwtNew+Psib)) {
 									if (NtOld > 0.0) {
-										Mdelt = -dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/Area;
+										Mdelt = -gwVol*Cos/Area;
 										NwtOld = dM3;
 										NwtNew = Newton((Ths*NwtOld - (MuOld+Mdelt)),(NtOld-Psib));
 										MuNew = MiNew = get_Total_Moist(NwtNew);
@@ -3564,7 +3589,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 
 						// Defined Nwt has reached NfOld
 						else {
-							Mdelt = -dtGW*(cn->getGwaterChng()*1.0E-6)*Cos/Area;
+							Mdelt = -gwVol*Cos/Area;
 							NwtNew = Newton((Ths*NwtOld - (MuOld+Mdelt)), NwtOld);
 							MuNew = MiNew = get_Total_Moist(NwtNew);
 							RiNew=RuNew=0.0;
@@ -3698,7 +3723,7 @@ void tHydroModel::SaturatedZone(double dtGW)
 
 		cn->addSrf_Hr(srf*dtGW);// WR debug 02062024, this is not in hours?
 		cn->setsrf(cn->getSrf()+srf*dtGW); // this is a total depth in mm#
-		cn->addCumSrf(cn->getSrf()); // Added line compared to old tRIBS version, not documented CJC 2022 //WRdebug 02062024: Above line was called, then called again in addCumSrf doubling the
+		cn->addCumSrf(srf*dtGW); // add only the newly generated GW runoff; adding getSrf() re-counted this step's unsaturated-zone runoff
 		cn->setsatsrf(satsrf*dtGW);
 		cn->setesrf(esrf*dtGW);
 
@@ -4004,11 +4029,7 @@ double tHydroModel::GetCellRunon( tCNode *cn, double DTUS )
 
 				// Account for area and slope differences [mm hour^-1]
 				// 'Cos' of 'cnn' has been accounted for in setSrf()
-				runon += ((cnn->getSrf())/DTUS)*
-				(cnn->getVArea()) / ((cn->getVArea())/Cos);
-
-				// Account for area and slope differences [mm hour^-1]
-				// 'Cos' of 'cnn' has been accounted for in setSrf()
+				// (this term was previously added twice)
 				runon += ((cnn->getSrf())/DTUS)*(cnn->getVArea()) / ((cn->getVArea())/Cos);
 			}
 		}
