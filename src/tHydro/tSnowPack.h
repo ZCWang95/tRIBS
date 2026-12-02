@@ -139,6 +139,7 @@ protected:
   double minSnTemp;
   double canopyWindAtten, snRoughness;
   double snEmissivity{0.9}; // longwave emissivity of snow (optional SNOW_EMISSIVITY)
+  int snTempReset{1}; // 1 = reset pack temperature from air every step (optional SNOW_TEMP_RESET)
     
   // Albedo params
   double snInitialAlbedo, snLambdaDry, snLambdaWet, snMinAlbedo, albResetThresh;

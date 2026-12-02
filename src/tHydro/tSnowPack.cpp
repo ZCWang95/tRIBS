@@ -224,6 +224,17 @@ void tSnowPack::SetSnowVariables(tInputFile &infile) {
                 Cout << "Snow emissivity: " << snEmissivity << endl;
             }
 
+            // Optional: 1 (absent, original) sets the pack temperature from the air every
+            // step; 0 does so only for a newly formed pack and otherwise keeps it.
+            if (snowIn.IsItemIn("SNOW_TEMP_RESET")) {
+                snTempReset = snowIn.ReadItem(snTempReset, "SNOW_TEMP_RESET");
+                if (snTempReset != 0 && snTempReset != 1) {
+                    cout << "\nFATAL ERROR: SNOW_TEMP_RESET must be 0 or 1" << endl;
+                    exit(1);
+                }
+                Cout << "Snow temperature reset to air temperature each step: " << snTempReset << endl;
+            }
+
             // Albedo
             snInitialAlbedo = snowIn.ReadItem(snInitialAlbedo, "ALBEDO_FRESH");
             snLambdaDry     = snowIn.ReadItem(snLambdaDry,     "ALBEDO_DECAY_DRY");
@@ -632,10 +643,12 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
                 vegHeight = coeffH;
             }
 
-            if (airTemp > 0.0) {
-                snTempC = 0.0;
-            } else {
-                snTempC = airTemp;
+            if (snTempReset == 1 || snWE < 1e-5) {
+                if (airTemp > 0.0) {
+                    snTempC = 0.0;
+                } else {
+                    snTempC = airTemp;
+                }
             }
 
             if (snWE < 1e-5) {
