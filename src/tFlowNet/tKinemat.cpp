@@ -62,6 +62,7 @@ tKinemat::tKinemat(SimulationControl *sPtr, tMesh<tCNode> *gridRef, tInputFile &
     solverAbsTol = 1.0e-10;
     kwExit = 0;
     nReachSolves = nFailedSolves = nDryRows = 0;
+    nRetrySolves = nUpwindSolves = 0;
     solverResidVol = failedResidVol = dryResidVol = 0.0;
     NodeLoss = clis = NULL; // ASM 2/9/2017 clis stands for channel loss and is supposed to mimic the ais, bis etc.
 
@@ -215,12 +216,14 @@ tKinemat::~tKinemat() {
     OutletNode->deleteDataStack();
 
 #ifdef PARALLEL_TRIBS
-    long counts[] = {nReachSolves, nFailedSolves, nDryRows};
-    long globalCounts[3] = {};
-    MPI_Reduce(counts, globalCounts, 3, MPI_LONG, MPI_SUM, MASTER_PROC, MPI_COMM_WORLD);
+    long counts[] = {nReachSolves, nFailedSolves, nDryRows, nRetrySolves, nUpwindSolves};
+    long globalCounts[5] = {};
+    MPI_Reduce(counts, globalCounts, 5, MPI_LONG, MPI_SUM, MASTER_PROC, MPI_COMM_WORLD);
     nReachSolves = globalCounts[0];
     nFailedSolves = globalCounts[1];
     nDryRows = globalCounts[2];
+    nRetrySolves = globalCounts[3];
+    nUpwindSolves = globalCounts[4];
     solverResidVol = tParallel::sum(solverResidVol);
     failedResidVol = tParallel::sum(failedResidVol);
     dryResidVol = tParallel::sum(dryResidVol);
@@ -229,6 +232,8 @@ tKinemat::~tKinemat() {
          << " not converged; net equation residual " << solverResidVol << " m3 (positive = water created), "
          << failedResidVol << " m3 in unconverged solves; positive residual " << dryResidVol << " m3 in "
          << nDryRows << " rows at dry nodes whose outflow exceeds every supply (central scheme)" << endl;
+    Cout << "Channel routing solver: " << nRetrySolves << " failed Newton solves converged on retry from upwind levels, "
+         << nUpwindSolves << " took the upwind fallback levels" << endl;
     Cout << "tKinemat Object has been destroyed..." << endl << flush;
 }
 
@@ -1507,22 +1512,145 @@ bool tKinemat::RowsConverged(const double *F, const double *h, const double *hSt
 **  Solves the current reach for one routing step from levels hOld and
 **  validates the result by evaluating every equation at the returned levels,
 **  whatever exit the Newton solver took. Feff returns the per-row residual
-**  [m3/s]. Returns 0 (all rows converged) or 2 (not converged; the levels are
-**  kept and the residual is reported by RunRoutingModel).
+**  [m3/s].
+**
+**  Newton starts from the levels at time t. On a draining reach it can stop
+**  at a spurious minimum and return those levels unchanged; the next step
+**  then starts from the same levels and fails the same way, and the frozen
+**  outlet level releases water every step (seen in R4 MPI runs on Big Spring:
+**  +114,000 m3 in a year from one reach). A failed solve is therefore not
+**  kept as is:
+**    1. Newton is run again from the upwind levels (UpwindReachSolve);
+**    2. if that fails too, the upwind levels are used when their net
+**       residual (water created or removed by the step, NetResidual) is
+**       smaller than that of the failed Newton levels.
+**  Returns 0 (all rows converged), 1 (upwind levels kept) or 2 (not
+**  converged; the Newton levels are kept). The residual of status 1 and 2 is
+**  reported by RunRoutingModel.
 **
 *****************************************************************************/
 int tKinemat::SolveReachStep(const double *hOld, double *Feff, int *check) {
-    if (n == 2)
+    if (n == 2) {
         SolveForTwoNodeReach(C, Y1, Y2, Y3, reis, his, qit, H0);
-    else
-        KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
+        if (his[1] < 0.0) his[1] = 0.0;
+        Feff[0] = TwoNodeResidual(his[1], hOld);
+        return RowsConverged(Feff, his, hOld) ? 0 : 2;
+    }
+
+    KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, check);
     for (int i = 0; i < n; i++)
         if (his[i] < 0.0) his[i] = 0.0;
-    if (n == 2)
-        Feff[0] = TwoNodeResidual(his[1], hOld);
-    else
+    ComputeFunction(Feff, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
+    if (RowsConverged(Feff, his, hOld))
+        return 0;
+
+    // Fallback: keep the failed Newton result for comparison
+    double *hNewton = new double[n];
+    double *FNewton = new double[m];
+    double *hUp = new double[n];
+    for (int i = 0; i < n; i++) hNewton[i] = his[i];
+    for (int r = 0; r < m; r++) FNewton[r] = Feff[r];
+    int status = 2;
+
+    if (UpwindReachSolve(hOld, hUp)) {
+        // 1. Newton from the upwind levels
+        for (int i = 0; i < n; i++) his[i] = hOld[i];
+        int check2 = 0;
+        KinematWave(C, Y1, Y2, Y3, reis, his, qit, H0, &check2, hUp + 1);
+        for (int i = 0; i < n; i++)
+            if (his[i] < 0.0) his[i] = 0.0;
         ComputeFunction(Feff, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
-    return RowsConverged(Feff, his, hOld) ? 0 : 2;
+        if (RowsConverged(Feff, his, hOld)) {
+            nRetrySolves++;
+            *check = check2;
+            status = 0;
+        } else {
+            // 2. Upwind levels when they create or remove less water
+            for (int i = 0; i < n; i++) his[i] = hUp[i];
+            ComputeFunction(Feff, C, Y1, Y2, Y3, reis, his + 1, (double *) hOld, qit, his[0], n);
+            if (fabs(NetResidual(Feff)) <= fabs(NetResidual(FNewton))) {
+                nUpwindSolves++;
+                status = 1;
+            }
+        }
+    }
+    if (status == 2) {
+        for (int i = 0; i < n; i++) his[i] = hNewton[i];
+        for (int r = 0; r < m; r++) Feff[r] = FNewton[r];
+    }
+    delete[] hNewton;
+    delete[] FNewton;
+    delete[] hUp;
+    return status;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::NetResidual(F)
+**
+**  Sum of the row residuals [m3/s]. The flux terms of the rows telescope, so
+**  the sum is the reach budget of the step: Qout - (qit + Q1/2) + storage
+**  change (consistent mass matrix, including the boundary node term) -
+**  lateral inflow. Positive = water created.
+**
+*****************************************************************************/
+double tKinemat::NetResidual(const double *F) {
+    double s = 0.0;
+    for (int r = 0; r < m; r++)
+        s += F[r];
+    return s;
+}
+
+/*****************************************************************************
+**
+**  tKinemat::UpwindReachSolve(hOld, hUp)
+**
+**  Implicit upwind levels for the current reach (n >= 3), solved node by node
+**  from upstream. Node k (his index, 1..m) stores w_k * (h_k - hOld_k), where
+**  w_k is the column sum of the storage coefficients (lumped consistent mass
+**  matrix), and passes Q_k = C_k * h_k^(5/3) downstream. Node 1 keeps the
+**  boundary flux of the central scheme: it receives qit and the boundary
+**  node storage term and loses Q1/2. The node equations then sum to the same
+**  reach budget as the central rows, so the upwind levels have net residual
+**  (NetResidual) zero unless a node has to be clamped at zero depth because
+**  its sinks exceed every supply. Each node equation is monotone in h_k, so
+**  it always has one non-negative root (safeguarded Newton). hUp[0] = H0.
+**  Returns false if a storage weight is not positive.
+**
+*****************************************************************************/
+bool tKinemat::UpwindReachSolve(const double *hOld, double *hUp) {
+    const double fk2 = 5. / 3.;
+    hUp[0] = H0;
+    double qUp = 0.0;   // outflow of the node upstream [m3/s]
+    for (int k = 1; k <= m; k++) {
+        int j = k - 1;   // row / X index
+        double w = Y2[j];
+        if (j >= 1) w += Y1[j - 1];
+        if (j + 1 <= m1) w += Y3[j + 1];
+        if (!(w > 0.0))
+            return false;
+        double a = (k == 1) ? 0.5 : 1.0;
+        double supply = (k == 1) ? qit - Y3[0] * (H0 - hOld[0]) : qUp;
+        double S = w * hOld[k] + supply + reis[j];   // w*h + a*C*h^(5/3) = S
+        double h = 0.0;
+        if (S > 0.0) {
+            double lo = 0.0, hi = S / w;   // the flux term is >= 0
+            h = hi;
+            for (int it = 0; it < 100; it++) {
+                double q = a * C[k] * pow(h, fk2);
+                double g = w * h + q - S;
+                if (g > 0.0) hi = h; else lo = h;
+                if (fabs(g) <= 1.0e-14 * S || hi - lo <= 1.0e-15 * (hi > 1.0 ? hi : 1.0))
+                    break;
+                double dg = w + (h > 0.0 ? fk2 * q / h : 0.0);
+                double hn = h - g / dg;
+                h = (hn > lo && hn < hi) ? hn : 0.5 * (lo + hi);
+            }
+        }
+        hUp[k] = h;
+        qUp = C[k] * pow(h, fk2);
+    }
+    return true;
 }
 
 /*****************************************************************************
@@ -1809,7 +1937,8 @@ void tKinemat::SolveForTwoNodeReach(double *Cd, double *Y1d,
 void tKinemat::KinematWave(double *c, double *y1,
                            double *y2, double *y3,
                            double *Reff, double *HLev,
-                           double Qit, double Hupp, int *check) {
+                           double Qit, double Hupp, int *check,
+                           const double *guess) {
     int ITER;
     int i;
     double *X, *X1, *XR;
@@ -1840,8 +1969,10 @@ void tKinemat::KinematWave(double *c, double *y1,
 
 
     // Pay attention, values start from 1! Not from 0!
+    // Iterations start from the levels at time t, or from 'guess' (levels of
+    // nodes 1..m) when given
     for (i = 0; i < m; i++)
-        X[i] = X1[i] = HLev[i + 1]; //Iterations start using levels for time (t-1)
+        X[i] = X1[i] = guess ? guess[i] : HLev[i + 1];
 
     // The following two must be used together
     ComputeFunction(F, c, y1, y2, y3, Reff, X1, HLev, Qit, Hupp, n);

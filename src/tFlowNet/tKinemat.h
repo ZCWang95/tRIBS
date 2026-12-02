@@ -71,7 +71,8 @@ class tKinemat : public tFlowNet
   ~tKinemat();
 
   void KinematWave(double *, double *, double *,  double *, 
-                   double *, double *, double, double, int *);
+                   double *, double *, double, double, int *,
+                   const double *guess = 0);
 
   void SolveForTwoNodeReach(double *, double *, double *, double *,
                             double *, double *, double, double);
@@ -106,6 +107,8 @@ class tKinemat : public tFlowNet
   void ApplyChannelLossDemand(int);
   double ReconcileChannelLoss(double *);
   int SolveReachStep(const double *, double *, int *);
+  bool UpwindReachSolve(const double *, double *);
+  double NetResidual(const double *);
   bool RowsConverged(const double *, const double *, const double *);
   double TwoNodeResidual(double, const double *);
   void PrintFlowStacks(ofstream &, tCNode *);
@@ -191,6 +194,7 @@ protected:
   double  solverRelTol, solverAbsTol;
   int     kwExit;           // last KinematWave exit: 1 initial guess, 2 function test, 3 line search stalled, 4 spurious minimum, 5 step test, 6 MAXITS
   long    nReachSolves, nFailedSolves, nDryRows;
+  long    nRetrySolves, nUpwindSolves;  // failed Newton solves rescued by the retry / by the upwind fallback
   double  solverResidVol, failedResidVol, dryResidVol;  // net equation residual volume [m3], positive = water created
   double  *clis, *NodeLoss, *grossLat; // ASM not sure if double is correct
   double  ParallelPerc, IndividualPerc; //ASM test to make parallel percolation
