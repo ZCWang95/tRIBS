@@ -219,6 +219,17 @@ void tEvapoTrans::SetEvapTVariables(tInputFile &infile, tHydroModel *hydro)
 	tempLapseRate = infile.ReadItem(tempLapseRate,"TEMPLAPSE");//K/m -- RINEHART 2007 @ NMT
   
 	rainInt = infile.ReadItem(rainInt,  "RAININTRVL");
+
+	// Optional: rain rate (mm/hr) above which estimated sky cover is overcast.
+	// Absent = 0, the original behavior (any rain means overcast).
+	if (infile.IsItemIn("SKYCOVRAINMIN")) {
+		skyCoverRainMin = infile.ReadItem(skyCoverRainMin, "SKYCOVRAINMIN");
+		if (skyCoverRainMin < 0.0) {
+			cout << "\nFATAL ERROR: SKYCOVRAINMIN must be >= 0 mm/hr" << endl;
+			exit(1);
+		}
+		Cout << "Sky cover overcast above rain rate (mm/hr): " << skyCoverRainMin << endl;
+	}
 	
 	if (evapotransOption != 0) {
 		landPtr = hydro->landPtr;
@@ -2056,7 +2067,7 @@ double tEvapoTrans::compSkyCover() {
   
   double sc;
 
-  if (rain > 0) {
+  if (rain > skyCoverRainMin) {
     sc = 10.0; // if raining out, then assume very cloudy
   }
   else {

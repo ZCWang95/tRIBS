@@ -138,6 +138,7 @@ protected:
   double kSatRef;
   double minSnTemp;
   double canopyWindAtten, snRoughness;
+  double snEmissivity{0.9}; // longwave emissivity of snow (optional SNOW_EMISSIVITY)
     
   // Albedo params
   double snInitialAlbedo, snLambdaDry, snLambdaWet, snMinAlbedo, albResetThresh;

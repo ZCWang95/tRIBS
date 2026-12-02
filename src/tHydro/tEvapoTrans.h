@@ -240,6 +240,8 @@ class tEvapoTrans
   char **RZgridFileNames;
   int AtFirstTimeStepLUFlag{};
 
+  // Rain rate (mm/hr) above which compSkyCover() assumes overcast; default 0
+  double skyCoverRainMin{0.0};
   int skycover_flag; // intended for when nodata is set for XC gridded data so that skycover is estimated.
 
 };

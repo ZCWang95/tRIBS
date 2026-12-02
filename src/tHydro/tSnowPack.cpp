@@ -214,6 +214,16 @@ void tSnowPack::SetSnowVariables(tInputFile &infile) {
             canopyWindAtten = snowIn.ReadItem(canopyWindAtten, "CANOPY_WIND_ATTENUATION");
             snRoughness = snowIn.ReadItem(snRoughness, "ROUGHNESS_LENGTH");
 
+            // Optional longwave emissivity; absent = 0.9, the original constant
+            if (snowIn.IsItemIn("SNOW_EMISSIVITY")) {
+                snEmissivity = snowIn.ReadItem(snEmissivity, "SNOW_EMISSIVITY");
+                if (snEmissivity <= 0.0 || snEmissivity > 1.0) {
+                    cout << "\nFATAL ERROR: SNOW_EMISSIVITY must be in (0, 1]" << endl;
+                    exit(1);
+                }
+                Cout << "Snow emissivity: " << snEmissivity << endl;
+            }
+
             // Albedo
             snInitialAlbedo = snowIn.ReadItem(snInitialAlbedo, "ALBEDO_FRESH");
             snLambdaDry     = snowIn.ReadItem(snLambdaDry,     "ALBEDO_DECAY_DRY");
@@ -2191,8 +2201,7 @@ double tSnowPack::inShortWaveCan() {
 
 double tSnowPack::emmisSn() {
 
-    double emiss = 0.9;
-    return emiss;
+    return snEmissivity;
 }
 
 /************************************************************************************
