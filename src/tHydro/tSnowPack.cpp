@@ -542,6 +542,16 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
         else //condtions include some combination of snowpack and snow in canopy, and snowing, rain on snow, or no precip
         {
 
+            //change mass (volume) quantities to correct units (kJ, m, C, s)
+            iceWE = iceWE * cmtonaught; // cm to m
+            liqWE = liqWE * cmtonaught; // cm to m
+            snWE = iceWE + liqWE; // m
+
+            // Snow albedo of this node at the start of the step. computeSub() uses it for
+            // canopy sublimation; 'albedo' is shared by all nodes, so without this it would
+            // be the value of whichever node was processed before this one.
+            albedo = agingAlbedo();
+
             // Implement interception schemes for snow, refactored WR 6/21/23
             double interceptedSnow = 0.0;
             if (Ioption && Intercept->IsThereCanopy(cNode)) { // && coeffV>0
@@ -555,11 +565,6 @@ void tSnowPack::callSnowPack(tIntercept *Intercept, int flag) {
 
             packInput = SnowThroughfall::fromCanopy(rain * snowFracCalc(),
                 cNode->getNetPrecipitation(), interceptedSnow, snUnload * ctom / timeSteph);
-
-            //change mass (volume) quantities to correct units (kJ, m, C, s)
-            iceWE = iceWE * cmtonaught; // mm to m
-            liqWE = liqWE * cmtonaught; // mm to m
-            snWE = iceWE + liqWE; // mm to m
 
             // BEGIN Calculate current snow depth for use in the turbulent heat flux calculations and output.
             // We don't yet know the new state of the new mass balance variables so we will project what they will be
